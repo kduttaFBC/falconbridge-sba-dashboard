@@ -357,6 +357,10 @@ def test_real_saved_analysis_us_metro_matches_independently_validated_values(tmp
     monkeypatch.setattr(SV, "DIR", tmp_path / "analyses")
     p = AN.compute("20260630", GB.resolve("20260630", "US Metro Bank", "CA"), 350000)
     a = SV.load(SV.save("tester", json.loads(json.dumps(p, default=str)), "0" * 32, "both")["id"])
+    vshort = IA._version_short(a["payload"]["calculation_version"])
+    assert vshort == "stage1-1.8" and vshort not in IA.VERIFIED_VERSIONS          # never registered automatically
+    assert IA.extract(a).header["engine_validation_scope"]["this_bank_and_release_in_engine_scope"] is False
+    monkeypatch.setattr(IA, "VERIFIED_VERSIONS", IA.VERIFIED_VERSIONS | {vshort})  # as if registered after review
     pk = IA.extract(a)
     v = lambda k, kind=Kind.FACT: pk.by_key(k, kind).value
     # independent recomputation from the FOIA CSVs (validation assessment 2026-11-05, section 4)
@@ -381,5 +385,5 @@ def test_real_saved_analysis_us_metro_matches_independently_validated_values(tmp
     for k in ("loans", "orig", "cum_def", "cum_loss", "severity", "age"):
         assert pv.by_key(f"bank.full.total.total.{k}").validation_status is VS.INDEPENDENTLY_VERIFIED, k
     assert pv.by_key("bank.full.total.total.active").validation_status is VS.RECONCILED_TO_TEMPLATE
-    assert pk.header["calculation_version_short"] == "stage1-1.5" and pk.header["workbook_corrections_D1"] is True
+    assert pk.header["calculation_version_short"] == "stage1-1.8" and pk.header["workbook_corrections_D1"] is True
     assert EG.export(pk)["records"] == []

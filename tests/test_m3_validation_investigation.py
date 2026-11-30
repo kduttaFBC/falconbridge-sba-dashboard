@@ -93,8 +93,12 @@ def test_cleanroom_recomputes_and_agrees_with_the_analysis(metro, produced):
 
 
 @real
-def test_validation_is_numerical_only_and_keeps_methodology_separate(metro, produced):
+def test_validation_is_numerical_only_and_keeps_methodology_separate(metro, produced, monkeypatch):
     rec, _ = produced
+    vshort = IA._version_short(metro["payload"]["calculation_version"])
+    assert vshort not in IA.VERIFIED_VERSIONS                 # a new generator version is never verified automatically
+    assert IA.extract(metro, [rec]).by_key("bank.full.total.total.cum_def").validation_status is VS.UNVERIFIED
+    monkeypatch.setattr(IA, "VERIFIED_VERSIONS", IA.VERIFIED_VERSIONS | {vshort})   # as if registered after review
     pk = IA.extract(metro, [rec])
     full, fy, bm = (pk.by_key(k) for k in ("bank.full.total.total.cum_def", "bank.fy2000.total.total.cum_def",
                                             "benchmark.total.total.cum_def"))

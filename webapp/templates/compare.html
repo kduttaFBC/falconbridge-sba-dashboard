@@ -1,0 +1,526 @@
+{% extends "base.html" %}
+{% block title %}Compare lenders - SBA 7(a) Performance Summary{% endblock %}
+{% block head %}<script src="/static/vendor/chart.umd.min.js"></script><style>
+  .cmp-wrap { overflow-x: auto; }
+  table.cmp th.lender { min-width: 150px; vertical-align: bottom; }
+  table.cmp th.lender a { font-size: 12px; font-weight: 400; }
+  table.cmp tr.grp td { background: var(--surface); font-weight: 700; padding-top: 14px; border-bottom: 2px solid var(--line); }
+  table.cmp tr.grp td small { font-weight: 400; color: var(--muted); }
+  table.cmp tr.sba td { background: #f6f3ec; }
+  table.cmp tr.sba td:first-child { box-shadow: inset 3px 0 0 #b08a3e; }
+  table.cmp tr.grp.sba-head td { background: #efe8d8; border-bottom-color: #b08a3e; }
+  table.cmp tr.sba.hl td { background: #efe8d8; }
+  table.cmp td.basis { font-size: 12px; color: var(--muted); white-space: normal; }
+  .picked { list-style: none; padding: 0; margin: 8px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+  .picked li { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 3px 4px 3px 12px; font-size: 13px; }
+  .picked li button { border: 0; background: none; padding: 0 6px; cursor: pointer; font-size: 15px; line-height: 1; }
+  .cmp-form { display: grid; gap: 12px; }
+  .cmp-form .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: end; }
+  .sum td, .sum th { white-space: nowrap; } .sum td.lname { white-space: normal; min-width: 170px; }
+  .sum .sw, .lg .sw { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 7px; }
+  .sum small { color: var(--muted); font-weight: 400; }
+  .ctl { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 2px 0 6px; }
+  .ctl .seg button.on { background: var(--accent); color: #fff; }
+  .ctl select { min-width: 0; padding: 5px 7px; }
+  .ctl .grp-l { font-size: 12px; color: var(--muted); margin-right: 6px; }
+  .lg { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 6px 0 2px; }
+  .lg button { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 14px; padding: 3px 11px; color: var(--ink); background: #fff; font-size: 13px; }
+  .lg button.off { opacity: .4; }
+  .lg .key { font-size: 12px; color: var(--muted); margin-left: 6px; }
+  .lg .sw.dash { border-top-style: dashed; }
+  .perf h3 { margin: 18px 0 2px; font-size: 16px; } .perf .sub { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
+  .cgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 14px; }
+  .cgrid figure { margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; min-width: 0; }
+  .cgrid figcaption { font-weight: 600; font-size: 14px; color: var(--ink); margin-bottom: 4px; }
+  .cgrid .cv { position: relative; height: 260px; }
+  .cgrid details { margin-top: 6px; font-size: 13px; } .cgrid details .tscroll { overflow-x: auto; max-height: 340px; }
+  .cgrid details table { font-size: 12px; } .cgrid details th { white-space: nowrap; }
+  .miss { color: var(--muted); font-style: italic; } .pyr td:first-child::after { content: ""; }
+  .keyline { font-size: 12px; color: var(--muted); margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .keyline .b { display: inline-block; width: 14px; height: 10px; vertical-align: middle; margin-right: 5px; border: 1px solid var(--line); }
+  @media (max-width: 560px) { .cgrid { grid-template-columns: 1fr; } }
+  .ctabs { margin-top: 10px; }
+  .tab-pane { padding-top: 12px; }
+  .lc th, .lc td { white-space: nowrap; }
+  .lc th:first-child, .lc td:first-child, .bc td.lname, .bc th.lname { position: sticky; left: 0; background: #fff; z-index: 1; }
+  .lc thead th, .bc thead th, .tscroll thead th, .pscroll thead th { position: sticky; top: 0; background: #fff; z-index: 2; }
+  .lc thead th:first-child { z-index: 3; }
+  .lc th.lender { min-width: 140px; text-align: right; vertical-align: bottom; }
+  .lc th.lender .sw, .bc .sw { display: block; width: 100%; height: 0; border-top: 3px solid; margin-bottom: 6px; }
+  .bc .sw { display: inline-block; width: 16px; margin: 0 7px 2px 0; vertical-align: middle; }
+  .lc small, .bc small { color: var(--muted); font-weight: 400; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .seg button:disabled { color: #aab3bd; cursor: not-allowed; background: #fafbfc; }
+  .bc th.gh { text-align: center; border-bottom: 2px solid var(--line); }
+  .bc td.bm, .bc th.bm { background: #f6f3ec; }
+  .bc td.var { font-weight: 600; } .bc td.var.small-s { font-weight: 400; color: var(--muted); }
+  .bc td.lname { min-width: 190px; white-space: normal; }
+  .pscroll { overflow: auto; max-height: 70vh; }
+  details.more { margin-top: 10px; } details.more > summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+</style>{% endblock %}
+{% block content %}
+<h1>Compare lenders</h1>
+{% if mode == "saved" %}
+<p class="muted">Saved analyses side by side, from their figures as saved (never recalculated). They are shown together
+  only when they share the same analytical basis.</p>
+<section class="card" id="saved-basis-table">
+  <h2 style="margin-top:0">{{ "Comparable: same analytical basis" if compat.ok else "Not compared: the analyses have different analytical bases" }}</h2>
+  {% if not compat.ok %}<p class="warn" id="incompatible"><strong>No figures are placed side by side.</strong> Comparing these analyses
+    would be misleading: {{ compat.reasons|join(", ")|lower }} differ{{ "s" if compat.reasons|length == 1 }}. The saved
+    analyses are unchanged; nothing is recalculated or adjusted to make them match. Open each one separately, or save
+    new analyses with the same release, approval window, threshold and version.</p>{% endif %}
+  <div class="cmp-wrap"><table class="data">
+    <thead><tr><th>Basis</th>{% for it in saved_items %}<th><a href="/analyses/{{ it.id }}">{{ it.title }}</a></th>{% endfor %}<th>Same?</th></tr></thead>
+    <tbody>{% for r in compat.rows %}<tr{% if not r.same %} class="hl"{% endif %}><th>{{ r.field }}</th>{% for v in r.cells %}<td>{{ v }}</td>{% endfor %}
+      <td>{% if r.same %}Same{% else %}<strong>Different</strong><br><small>{{ r.why }}</small>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% else %}
+<p class="muted">Each lender's Performance Summary, side by side, for one reporting period, one analysis horizon and one
+  original loan balance threshold. Each column is that lender's own dashboard calculation; lenders are not combined.</p>
+
+<section class="card select-card">
+  <form method="get" action="/compare" id="cmp" class="cmp-form" autocomplete="off">
+    <div class="row">
+      <label>Reporting period (SBA FOIA release)
+        <select name="period" id="period">{% for p in periods %}<option value="{{ p }}" {% if p == period %}selected{% endif %}>{{ p[:4] }}-{{ p[4:6] }}-{{ p[6:] }}</option>{% endfor %}</select>
+      </label>
+      <label>Original loan balance threshold ($)
+        <input name="threshold" id="threshold" value="{{ threshold }}" inputmode="numeric">
+        <span class="chips">{% for v, lab in chips %}<button type="button" class="chip{% if v == t %} on{% endif %}" data-v="{{ '{:,}'.format(v) }}">{{ lab }}</button>{% endfor %}</span>
+      </label>
+    </div>
+    <div class="row" id="hz-row">
+      <label>Analysis horizon (same for every lender)
+        <select name="horizon" id="hz-kind">{% for k, label in horizon_kinds %}<option value="{{ k }}" {% if form_h.horizon == k %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <span id="hz-custom" {% if form_h.horizon != "custom" %}hidden{% endif %}>
+        <label class="inline">Start <input type="date" name="hstart" value="{{ form_h.hstart }}"></label>
+        <label class="inline">End <input type="date" name="hend" value="{{ form_h.hend }}"></label></span>
+    </div>
+    <div class="combo">
+      <label for="bank-input">Add a lender (up to {{ max_lenders }})</label>
+      <input id="bank-input" placeholder="Loading banks..." disabled role="combobox" aria-expanded="false" aria-controls="bank-list" aria-autocomplete="list">
+      <ul id="bank-list" class="combo-list" role="listbox" hidden></ul>
+      <div class="muted" id="bank-hint">Type part of the name, a city or an FDIC certificate.</div>
+    </div>
+    <ul class="picked" id="picked">{% for k in keys %}<li data-key="{{ k }}"><span>{{ k.split("|", 2)[2] }} ({{ k.split("|", 2)[0] or "no state" }}{% if k.split("|", 2)[1] %}, FDIC {{ k.split("|", 2)[1] }}{% endif %})</span><button type="button" aria-label="Remove">&times;</button><input type="hidden" name="l" value="{{ k }}"></li>{% endfor %}</ul>
+    <div><input type="hidden" name="tab" value="{{ tab }}" class="keep-tab"><button type="submit" class="primary" id="go">Compare</button></div>
+  </form>
+</section>
+
+{% endif %}
+{% if horizon_error %}<p class="warn" id="herr"><strong>Analysis horizon not applied:</strong> {{ horizon_error }} No figures are shown; choose a valid horizon or Full available history.</p>{% endif %}
+{% if threshold_error %}<p class="warn">{{ threshold_error }} The default $350,000 is shown.</p>{% endif %}
+{% if too_many %}<p class="warn">Up to {{ max_lenders }} lenders can be compared at once; the first {{ max_lenders }} are shown.</p>{% endif %}
+{% for p in problems %}
+  <p class="warn"><strong>{{ p.name }} ({{ p.state }}) not shown:</strong> {{ p.error }}
+  {% if p.choices %}Choose the FDIC certificate:
+    {% for c, k in p.choices %}<button type="button" class="chip" data-swap-from="{{ p.key }}" data-swap-to="{{ k }}">FDIC {{ c }}</button>{% endfor %}
+  {% else %}<a href="/confirm?{{ {'period': period, 'name': p.name, 'state': p.state, 'threshold': t} | urlencode }}">Review the lender identity</a>{% endif %}</p>
+{% endfor %}
+
+{% if columns %}
+<nav class="tabs ctabs" role="tablist">
+  <button type="button" data-tab="lenders" role="tab">Lender Comparison</button>
+  <button type="button" data-tab="benchmark" role="tab">Benchmark Comparison</button>
+  <button type="button" data-tab="trends" role="tab">Historical Trends</button>
+  <span class="muted tnote" style="margin-left:auto">SBA FOIA {{ period[:4] }}-{{ period[4:6] }}-{{ period[6:] }} &middot; {{ W.line }} &middot; threshold ${{ threshold }} &middot; same on every tab and every lender</span>
+</nav>
+
+<!-- ============================================================ 1. Lender Comparison -->
+<div class="tab-pane" id="tab-lenders">
+<section class="card">
+  <div class="bar"><h2 style="margin:0">Lender comparison</h2>
+    <span><span class="muted small">Bank loans:</span> <span class="seg small" id="basis-sel"><button type="button" data-b="full">{{ W.full }}</button><button type="button" data-b="fy">{{ W.fy }}</button></span></span></div>
+  <div class="cmp-wrap"><table class="data score lc">
+    <thead><tr><th>Measure</th>{% for c in columns %}<th class="lender"><span class="sw" style="border-color:{{ c.color }}"></span>{{ c.name }}<br><small>{{ c.state }} &middot; FDIC {{ c.cert or "none" }}{% if c.lending_years %} &middot; {{ c.lending_years[0] }}&ndash;{{ c.lending_years[1] }}{% if partial_year and c.lending_years[1] == partial_year.year %}*{% endif %}{% endif %}</small></th>{% endfor %}</tr></thead>
+    {% for basis in ("full", "fy") %}<tbody data-basis="{{ basis }}">
+      {% for label, k, kind, hl in measures if k in primary %}<tr class="{{ 'hl' if hl }}"><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells[basis][k] }}</td>{% endfor %}</tr>{% endfor %}
+    </tbody>{% endfor %}
+  </table></div>
+  <p class="fine" id="basis-note"></p>
+  <details class="more"><summary>Additional statistics</summary>
+    <div class="cmp-wrap"><table class="data score lc">
+      <thead><tr><th>Measure</th>{% for c in columns %}<th class="lender"><span class="sw" style="border-color:{{ c.color }}"></span>{{ c.name }}</th>{% endfor %}</tr></thead>
+      {% for basis in ("full", "fy") %}<tbody data-basis="{{ basis }}">
+        {% for label, k, kind, hl in measures if k not in primary %}<tr><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells[basis][k] }}</td>{% endfor %}</tr>{% endfor %}
+      </tbody>{% endfor %}
+    </table></div></details>
+  <details class="more"><summary>Complete Performance Summary &mdash; every measure, both bases, each lender's SBA benchmarks</summary>
+  <div class="cmp-wrap pscroll">
+  <table class="data score cmp">
+    <thead><tr><th>Measure</th>{% for c in columns %}<th class="num lender">{{ c.name }}<br><small>{{ c.state }} &middot; FDIC {{ c.cert or "none" }}</small><br><a href="{{ c.dashboard }}">{{ "Open saved analysis" if c.saved else "Open dashboard" }}</a></th>{% endfor %}</tr></thead>
+    <tbody>
+      <tr class="grp"><td colspan="{{ columns|length + 1 }}">Bank &mdash; {{ W.full|lower }}</td></tr>
+      {% for label, k, kind, hl in measures %}<tr class="{{ 'hl' if hl }}"><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells.full[k] }}</td>{% endfor %}</tr>{% endfor %}
+
+      {% if any_pre %}
+      <tr class="grp"><td colspan="{{ columns|length + 1 }}">Bank &mdash; {{ W.fy }} <small>&middot; the benchmark comparison basis</small></td></tr>
+      {% for label, k, kind, hl in measures %}<tr class="{{ 'hl' if hl }}"><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells.fy[k] }}</td>{% endfor %}</tr>{% endfor %}
+      {% endif %}
+
+      <tr class="grp sba-head"><td colspan="{{ columns|length + 1 }}">All SBA 7(a) &mdash; industry-matched to <em>each lender's own</em> industries
+        <small>&middot; a different benchmark in every column; do not compare benchmark columns with each other</small></td></tr>
+      <tr class="sba"><td>Benchmark basis</td>{% for c in columns %}<td class="num basis">Matched to {{ c.name }}:<br>{{ c.bench_industries }} industries &middot; {{ "{:,}".format(c.bench_loans) }} SBA loans</td>{% endfor %}</tr>
+      {% for label, k, kind, hl in measures %}<tr class="sba{{ ' hl' if hl }}"><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells.all[k] }}</td>{% endfor %}</tr>{% endfor %}
+
+      <tr class="grp sba-head"><td colspan="{{ columns|length + 1 }}">Standard (&gt; ${{ threshold }}) &mdash; industry-matched to each lender's own industries</td></tr>
+      {% for label, k, kind, hl in measures %}<tr class="sba{{ ' hl' if hl }}"><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells.std[k] }}</td>{% endfor %}</tr>{% endfor %}
+
+      <tr class="grp"><td colspan="{{ columns|length + 1 }}">Bank vs its own industry-matched All SBA 7(a) <small>&middot; {{ W.bench_period }}</small></td></tr>
+      {% for label, k, kind, hl in measures if k in diff_keys %}<tr class="{{ 'hl' if hl }}"><td>{{ label }}</td>{% for c in columns %}<td class="num">{{ c.cells.diff[k].value }} <span class="dir">{{ c.cells.diff[k].dir }}</span></td>{% endfor %}</tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="fine">&dagger; {{ severity_note }} Est. outstanding figures are original amounts, not current principal.
+    {% if any_pre %}Some lenders have loans approved before FY2000; their differences use loans approved FY2000 onward.{% endif %}
+    Each benchmark is FalconBridge's PRELIMINARY industry-matched SBA 7(a) benchmark for that lender alone, so a lender's
+    difference is measured only against its own benchmark. Rates are not age-adjusted; see each lender's dashboard for
+    portfolio age. Figures are identical to each lender's own dashboard for the same period and threshold.</p>
+  </details>
+  <p class="fine">&dagger; {{ severity_note }} Amounts are original approval amounts; "outstanding" figures are original amounts of loans estimated outstanding, not current principal.
+    Every value is the lender's own dashboard figure. <a href="#" data-go="benchmark">Benchmark comparison &rarr;</a></p>
+</section>
+</div>
+
+<!-- ============================================================ 2. Benchmark Comparison -->
+<div class="tab-pane" id="tab-benchmark" hidden>
+<section class="card">
+  <div class="bar"><h2 style="margin:0">Actual vs own industry-matched SBA benchmark</h2>
+    <span><span class="muted small">Loan category:</span> <span class="seg small" id="cat-sel">{% for g, name in bench_groups %}<button type="button" data-g="{{ g }}">{{ name }}{% if g == "above" %} &gt; ${{ threshold }}{% elif g == "below" %} &le; ${{ threshold }}{% endif %}</button>{% endfor %}<button type="button" disabled title="FalconBridge's method does not split the bank by loan term, so there is no comparable bank population">Non-CRE</button><button type="button" disabled title="FalconBridge's method does not split the bank by loan term, so there is no comparable bank population">CRE</button></span></span></div>
+  <p class="fine" style="margin-top:0">Both sides use the same period ({{ W.bench_period }}) and the same loan category. Each benchmark is matched to <em>that lender's</em> industries:
+    read each row on its own &mdash; benchmark values are different populations and are not compared between lenders.</p>
+  <div class="cmp-wrap"><table class="data bc">
+    <thead><tr><th class="lname" rowspan="2">Lender</th><th class="num" rowspan="2">Bank loans<br><small>{{ W.fy_short }}, category</small></th><th class="num bm" rowspan="2">Own SBA benchmark<br><small>loans &middot; industries</small></th>
+      {% for k, label in bench_measures %}<th class="gh" colspan="3">{{ label }}</th>{% endfor %}</tr>
+      <tr>{% for k, label in bench_measures %}<th class="num">Actual</th><th class="num bm">Benchmark</th><th class="num">Variance</th>{% endfor %}</tr></thead>
+    {% for g, name in bench_groups %}<tbody data-cat="{{ g }}">{% for c in columns %}{% set r = c.bench_rows[g] %}<tr>
+      <td class="lname"><span class="sw" style="border-color:{{ c.color }}"></span>{{ c.name }} <small>{{ c.state }}</small>{% if r.small %} <span class="tag-s">small sample</span>{% endif %}</td>
+      <td class="num">{{ "{:,}".format(r.bank_loans) }}</td>
+      <td class="num bm">{{ "{:,}".format(r.sba_loans) }} <small>&middot; {{ c.bench_industries }} ind.</small></td>
+      {% for k, label in bench_measures %}{% set m = r.measures[k] %}<td class="num">{{ m.actual }}</td><td class="num bm">{{ m.bench }}</td>
+      <td class="num var{{ ' small-s' if r.small }}">{{ m.var }}{% if m.dir %} <span class="dir">{{ m.dir }}</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>{% endfor %}
+  </table></div>
+  <ul class="facts-list fine">
+    <li>Variance = actual &minus; benchmark, in percentage points (pp): arithmetic difference of the rates, not a test of statistical significance. "Small sample": fewer than {{ small_sample }} bank loans in the category (variance shown muted).</li>
+    <li>Standard / Small apply the ${{ threshold }} threshold to the bank's loans too (the bank threshold split, an enhancement beyond FalconBridge's original workbook), so actual and benchmark cover the same loan size category.</li>
+    <li>Non-CRE / CRE: FalconBridge's method does not split the bank by loan term, so no comparable bank population exists; the SBA figures for those groups are in each lender's dashboard (Benchmark Analysis).</li>
+    <li>&dagger; {{ severity_note }} Rates are cumulative to the release date and not age-adjusted. Benchmark: PRELIMINARY industry-matched SBA 7(a) benchmark (FalconBridge's method).</li>
+  </ul>
+</section>
+</div>
+
+<!-- ============================================================ 3. Historical Trends -->
+<div class="tab-pane" id="tab-trends" hidden>
+<section class="card perf" id="charts">
+  <div class="ctl">
+    <div><span class="grp-l">Credit view</span><span class="seg small" id="mode">
+      <button type="button" data-m="lenders">Lenders only</button><button type="button" data-m="single">One lender vs its SBA benchmark</button><button type="button" data-m="all">All lenders with benchmarks</button></span></div>
+    <label class="inline" id="focus-wrap" hidden><span class="grp-l">Lender</span><select id="focus"></select></label>
+    <div><span class="grp-l">Years</span><select id="y-from" aria-label="From year"></select> &ndash; <select id="y-to" aria-label="To year"></select>
+      <span class="chips" id="y-presets"><button type="button" class="chip" data-p="all">All</button><button type="button" class="chip" data-p="10">Last 10</button><button type="button" class="chip" data-p="2008">2008 onward</button></span></div>
+  </div>
+  <div class="lg" id="legend"></div>
+
+  <h3>Credit performance</h3>
+  <p class="sub" id="credit-sub"></p>
+  <div class="cgrid">
+    <figure><figcaption>% Cum. Defaulted by vintage</figcaption>
+      <div class="cv"><canvas id="c-def" role="img" aria-label="% Cum. Defaulted by vintage"></canvas></div>
+      <details><summary>Table</summary><div class="tscroll" id="t-def"></div></details></figure>
+    <figure><figcaption>% Cum. Loss by vintage</figcaption>
+      <div class="cv"><canvas id="c-loss" role="img" aria-label="% Cum. Loss by vintage"></canvas></div>
+      <details><summary>Table</summary><div class="tscroll" id="t-loss"></div></details></figure>
+  </div>
+  <div class="keyline" id="credit-key"></div>
+
+  <h3>Origination performance</h3>
+  <p class="sub">Bank only (the SBA benchmark covers credit performance) &middot; by year of first disbursement &middot; original approval amounts</p>
+  <div class="cgrid">
+    <figure><figcaption>Loans originated per year</figcaption>
+      <div class="cv"><canvas id="c-n" role="img" aria-label="Loans originated per year"></canvas></div>
+      <details><summary>Table</summary><div class="tscroll" id="t-n"></div></details></figure>
+    <figure><figcaption>Original amount originated per year</figcaption>
+      <div class="cv"><canvas id="c-amt" role="img" aria-label="Original amount originated per year"></canvas></div>
+      <details><summary>Table</summary><div class="tscroll" id="t-amt"></div></details></figure>
+  </div>
+  <div class="keyline" id="orig-key"></div>
+  <ul class="facts-list fine" id="chart-notes"></ul>
+</section>
+</div>
+{% elif not problems %}
+{% if mode != "saved" %}<p class="muted">Add two or more lenders above, then select Compare.</p>{% endif %}
+{% endif %}
+
+{% if mode != "saved" %}<script>
+(function () {
+  const $ = (id) => document.getElementById(id), MAX = {{ max_lenders }};
+  $("hz-kind").addEventListener("change", () => { $("hz-custom").hidden = $("hz-kind").value !== "custom"; });
+  const input = $("bank-input"), list = $("bank-list"), picked = $("picked");
+  let banks = [], active = -1;
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  const count = () => picked.querySelectorAll("li").length;
+  function add(key, label) {
+    if ([...picked.querySelectorAll("input")].some((i) => i.value === key)) return;
+    if (count() >= MAX) { alert(`Up to ${MAX} lenders can be compared at once.`); return; }
+    const li = document.createElement("li");
+    li.dataset.key = key;
+    li.innerHTML = `<span>${esc(label)}</span><button type="button" aria-label="Remove">&times;</button><input type="hidden" name="l" value="${esc(key)}">`;
+    picked.appendChild(li);
+  }
+  picked.addEventListener("click", (e) => { if (e.target.closest("button")) e.target.closest("li").remove(); });
+  function render(filter) {
+    const f = (filter || "").toLowerCase();
+    const shown = banks.filter((b) => !f || b.name.toLowerCase().includes(f) || b.cities.join(" ").toLowerCase().includes(f)
+      || b.certs.some((c) => c.includes(f)));
+    // a bank with more than one FDIC certificate is listed once per certificate, so the identity is never guessed
+    const opts = [];
+    shown.slice(0, 400).forEach((b) => (b.certs.length > 1 ? b.certs : [b.certs[0] || ""]).forEach((c) => opts.push({b, c})));
+    list.innerHTML = opts.map(({b, c}, i) =>
+      `<li role="option" id="opt-${i}" data-key="${esc(b.state + "|" + c + "|" + b.name)}" data-label="${esc(b.name + " (" + (b.state || "no state") + (c ? ", FDIC " + c : "") + ")")}">` +
+      `<span class="b-name">${esc(b.name)} (${esc(b.state || "no state")})</span>` +
+      (b.several_lenders ? ` <span class="flag">FDIC ${esc(c)}</span>` : "") +
+      `<span class="b-meta">${esc(b.cities.slice(0, 3).join(", ") || "city not published")} &middot; FDIC ${esc(b.certs.join(", ") || "none")} &middot; ${b.eligible.toLocaleString("en-US")} loans</span></li>`).join("")
+      || '<li class="muted">No bank matches.</li>';
+    list.hidden = false; input.setAttribute("aria-expanded", "true"); active = -1;
+  }
+  function choose(li) { add(li.dataset.key, li.dataset.label); input.value = ""; list.hidden = true; input.setAttribute("aria-expanded", "false"); input.focus(); }
+  async function load() {
+    const r = await fetch(`/api/banks?period=${encodeURIComponent($("period").value)}&state=*`);
+    banks = await r.json();
+    input.disabled = false; input.placeholder = `Search ${banks.length.toLocaleString("en-US")} banks in all states`;
+  }
+  input.addEventListener("input", () => render(input.value));
+  input.addEventListener("focus", () => { if (banks.length) render(input.value); });
+  input.addEventListener("keydown", (e) => {
+    const items = [...list.querySelectorAll("li[data-key]")];
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); active = Math.max(0, Math.min(items.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+      items.forEach((li, i) => li.classList.toggle("active", i === active));
+      if (items[active]) items[active].scrollIntoView({block: "nearest"});
+    } else if (e.key === "Enter") { e.preventDefault(); if (active >= 0 && items[active]) choose(items[active]); }
+    else if (e.key === "Escape") { list.hidden = true; }
+  });
+  list.addEventListener("mousedown", (e) => { const li = e.target.closest("li[data-key]"); if (li) { e.preventDefault(); choose(li); } });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".combo")) list.hidden = true; });
+  document.querySelectorAll(".chip[data-v]").forEach((c) => c.addEventListener("click", () => {
+    $("threshold").value = c.dataset.v;
+    document.querySelectorAll(".chip[data-v]").forEach((x) => x.classList.toggle("on", x === c));
+  }));
+  document.querySelectorAll("[data-swap-from]").forEach((b) => b.addEventListener("click", () => {
+    const inp = [...picked.querySelectorAll("input")].find((i) => i.value === b.dataset.swapFrom);
+    if (inp) inp.value = b.dataset.swapTo;
+    $("cmp").submit();
+  }));
+  $("period").addEventListener("change", load);
+  load();
+})();
+</script>{% endif %}
+{% if columns %}
+<script id="chart-data" type="application/json">{{ chart_data|replace("</", "<\\/")|safe }}</script>
+<script>
+(function () {
+  const D = JSON.parse(document.getElementById("chart-data").textContent), L = D.lenders, PY = D.partial_year, RF = D.recent_from;
+  const INK = "#1d2733", MUTED = "#5d6b7a", GRID = "#eef1f4", SBA_GREY = "#6b6a66";
+  const isNum = (v) => typeof v === "number" && isFinite(v);
+  const money = (v) => !isNum(v) ? "–" : Math.abs(v) >= 1e9 ? "$" + (v / 1e9).toFixed(2) + "B" : Math.abs(v) >= 1e6 ? "$" + (v / 1e6).toFixed(1) + "M"
+    : Math.abs(v) >= 1e3 ? "$" + (v / 1e3).toFixed(0) + "K" : "$" + v.toFixed(0);
+  const pct = (v) => isNum(v) ? (v * 100).toFixed(2) + "%" : "–";
+  const int = (v) => isNum(v) ? v.toLocaleString("en-US") : "–";
+  const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[ch]));
+  const yl = (y) => PY && y === PY.year ? PY.label : String(y);
+  const id = (l) => l.name + "|" + l.cert;
+  const at = (rows, y) => rows.find((r) => r.year === y) || null;     // absent year -> null -> gap, never zero
+  const fade = (hex) => hex + "59";                                    // ~35% alpha for incomplete periods
+
+  // years: credit charts use the benchmark vintages (same for every lender: same release); originations span every
+  // year any selected lender has an observation. One shared range applies to all four charts and tables.
+  const vYears = (L.find((l) => l.benchmark.length) || {benchmark: []}).benchmark.map((r) => r.year);
+  const aYears = [...new Set(L.flatMap((l) => l.annual.map((m) => m.year)))].sort((a, b) => a - b);
+  const allYears = [...new Set(vYears.concat(aYears))].sort((a, b) => a - b);
+  const lastY = allYears[allYears.length - 1];
+  const S = {mode: "lenders", focus: id(L[0]), from: vYears[0] || allYears[0], to: lastY, hidden: new Set()};
+  const inRange = (y) => y >= S.from && y <= S.to;
+  const visible = () => L.filter((l) => !S.hidden.has(id(l)));
+  const charts = {};
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.color = MUTED;
+
+  // shading for incomplete periods, drawn behind the lines: the partial reporting year, and (credit charts) the
+  // less-seasoned recent vintages, which have had under five years to default or charge off
+  const bands = {id: "bands", beforeDatasetsDraw(c, _, o) {
+    const x = c.scales.x, area = c.chartArea, labels = c.data.labels, ctx = c.ctx, w = labels.length > 1 ? x.getPixelForValue(1) - x.getPixelForValue(0) : 20;
+    const shade = (fromIdx, toIdx, color) => {
+      if (fromIdx < 0 || toIdx < fromIdx) return;
+      ctx.save(); ctx.fillStyle = color;
+      const l = Math.max(area.left, x.getPixelForValue(fromIdx) - w / 2), r = Math.min(area.right, x.getPixelForValue(toIdx) + w / 2);
+      ctx.fillRect(l, area.top, r - l, area.bottom - area.top); ctx.restore();
+    };
+    const yrs = o.years || [];
+    if (o.seasoning && RF) {
+      const i0 = yrs.findIndex((y) => y >= RF), i1 = yrs.findLastIndex((y) => y <= lastY && !(PY && y === PY.year));
+      if (i0 >= 0) shade(i0, i1, "rgba(93,107,122,0.06)");
+    }
+    if (PY) { const i = yrs.indexOf(PY.year); if (i >= 0) shade(i, i, "rgba(93,107,122,0.14)"); }
+  }};
+
+  function line(label, color, years, values, extra, opts) {
+    opts = opts || {};
+    const n = values.length, isolated = (i) => values[i] !== null && (i === 0 || values[i - 1] === null) && (i === n - 1 || values[i + 1] === null);
+    return {label, data: values, extra, borderColor: color, backgroundColor: color, borderWidth: opts.width || 2, borderDash: opts.dashed ? [5, 4] : [],
+      tension: 0, spanGaps: false, pointHoverRadius: 4, pointHitRadius: 6,
+      // markers only where they carry information: small samples (hollow) and single points between gaps
+      pointRadius: values.map((v, i) => v === null ? 0 : (opts.small && opts.small[i]) ? 3 : isolated(i) ? 2.5 : 0),
+      pointBackgroundColor: values.map((v, i) => (opts.small && opts.small[i]) ? "#ffffff" : color), pointBorderColor: color, pointBorderWidth: 1.5,
+      segment: {borderColor: (ctx) => PY && years[ctx.p1DataIndex] === PY.year ? fade(color) : undefined}};
+  }
+  function draw(cid, years, datasets, fmt, seasoning) {
+    if (charts[cid]) charts[cid].destroy();
+    charts[cid] = new Chart(document.getElementById(cid), {type: "line", data: {labels: years.map(yl), datasets}, plugins: [bands], options: {
+      responsive: true, maintainAspectRatio: false, animation: false, interaction: {mode: "index", intersect: false},
+      plugins: {legend: {display: false}, bands: {years, seasoning},
+        tooltip: {itemSort: (a, b) => (isNum(b.raw) ? b.raw : -Infinity) - (isNum(a.raw) ? a.raw : -Infinity),
+          callbacks: {title: (it) => it.length ? it[0].label + (PY && it[0].label === PY.label ? " (partial year)" : "") : "",
+            label: (c) => { const x = c.dataset.extra ? c.dataset.extra[c.dataIndex] : ""; return `${c.dataset.label}: ${c.raw === null ? "no data" : fmt(c.raw)}${x ? " · " + x : ""}`; }}}},
+      scales: {x: {grid: {display: false}, border: {color: "#cfd6de"}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true, maxTicksLimit: 9}},
+               y: {grid: {color: GRID, drawTicks: false}, border: {display: false}, beginAtZero: true, ticks: {color: MUTED, maxTicksLimit: 5, padding: 6, callback: (v) => fmt(v)}}}}});
+  }
+
+  function creditSets(key, years) {
+    const out = [], bankSet = (l, color) => {
+      const rows = years.map((y) => at(l.vintage, y));
+      return line(l.name, color, years, rows.map((r) => r && isNum(r[key]) ? r[key] : null),
+        rows.map((r) => r && r.loans ? int(r.loans) + " bank loans" + (r.loans < D.small_sample ? " (small sample)" : "") : "no bank loans in this vintage"),
+        {small: rows.map((r) => r && r.loans && r.loans < D.small_sample)});
+    };
+    const benchSet = (l, color, label, width) => {
+      const rows = years.map((y) => at(l.benchmark, y));
+      return line(label, color, years, rows.map((r) => r && isNum(r[key]) ? r[key] : null),
+        rows.map((r) => r && r.loans ? int(r.loans) + " SBA loans" : "no SBA loans"), {dashed: true, width});
+    };
+    if (S.mode === "single") {
+      const l = L.find((x) => id(x) === S.focus) || L[0];
+      out.push(bankSet(l, l.color), benchSet(l, SBA_GREY, "SBA benchmark matched to " + l.name, 2));
+    } else {
+      visible().forEach((l) => {
+        out.push(bankSet(l, l.color));
+        if (S.mode === "all") out.push(benchSet(l, l.color, "SBA benchmark matched to " + l.name, 1.5));
+      });
+    }
+    return out;
+  }
+  function origSets(key, years) {
+    return visible().map((l) => {
+      const rows = years.map((y) => at(l.annual, y));
+      return line(l.name, l.color, years, rows.map((r) => r ? r[key] : null),
+        rows.map((r) => r ? (key === "gross" ? int(r.loans) + " loans" : money(r.gross)) + (r.loans === 0 ? " (no loans originated)" : "") : "not in data: before this lender's first loan"));
+    });
+  }
+
+  // tables: every selected lender (+ its own benchmark for credit), current year range; missing is never shown as 0
+  const MISS = '<span class="miss">no loans</span>', NODATA = '<span class="miss">not in data</span>';
+  function tbl(years, cols) {
+    return '<table class="data"><thead><tr><th>Year</th>' + cols.map((c) => `<th class="num">${c.head}</th>`).join("") + "</tr></thead><tbody>" +
+      years.map((y) => `<tr><td>${esc(yl(y))}${PY && y === PY.year ? ' <span class="miss">partial</span>' : RF && y >= RF ? ' <span class="miss">&lt;5 yrs</span>' : ""}</td>` +
+        cols.map((c) => `<td class="num">${c.cell(y)}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
+  }
+  function tables(vy, ay) {
+    const shown = visible();
+    const rateCols = (key) => shown.flatMap((l) => [
+      {head: esc(l.name), cell: (y) => { const r = at(l.vintage, y); return r && r.loans ? `${pct(r[key])} <span class="muted">(${int(r.loans)})</span>` : MISS; }},
+      {head: "SBA, matched to<br>" + esc(l.name), cell: (y) => { const r = at(l.benchmark, y); return r && r.loans ? pct(r[key]) : '<span class="miss">no SBA loans</span>'; }}]);
+    document.getElementById("t-def").innerHTML = tbl(vy, rateCols("cum_def"));
+    document.getElementById("t-loss").innerHTML = tbl(vy, rateCols("cum_loss"));
+    const annCols = (key, f) => shown.map((l) => ({head: esc(l.name), cell: (y) => { const r = at(l.annual, y); return r ? f(r[key]) : NODATA; }}));
+    document.getElementById("t-n").innerHTML = tbl(ay, annCols("loans", int));
+    document.getElementById("t-amt").innerHTML = tbl(ay, annCols("gross", money));
+  }
+
+  function legend() {
+    const lg = document.getElementById("legend");
+    if (S.mode === "single") {
+      const l = L.find((x) => id(x) === S.focus) || L[0];
+      lg.innerHTML = `<span class="key"><span class="sw" style="border-color:${l.color}"></span>${esc(l.name)} &nbsp; <span class="sw dash" style="border-color:${SBA_GREY}"></span>SBA benchmark matched to ${esc(l.name)}</span>` +
+        '<span class="key">&middot; origination charts show every selected lender</span>';
+    } else {
+      lg.innerHTML = L.map((l) => `<button type="button" data-k="${esc(id(l))}" class="${S.hidden.has(id(l)) ? "off" : ""}" aria-pressed="${!S.hidden.has(id(l))}">` +
+        `<span class="sw" style="border-color:${l.color}"></span>${esc(l.name)}</button>`).join("") +
+        (S.mode === "all" ? '<span class="key">solid: lender &middot; dashed: that lender\'s own matched SBA benchmark</span>' : '<span class="key">select a lender to hide or show it</span>');
+      lg.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { S.hidden.has(b.dataset.k) ? S.hidden.delete(b.dataset.k) : S.hidden.add(b.dataset.k); render(); }));
+    }
+  }
+  function render() {
+    document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.m === S.mode));
+    document.getElementById("focus-wrap").hidden = S.mode !== "single";
+    document.getElementById("y-from").value = S.from; document.getElementById("y-to").value = S.to;
+    const vy = vYears.filter(inRange), ay = aYears.filter(inRange);
+    document.getElementById("credit-sub").textContent = (S.mode === "lenders" ? "Lenders only" : S.mode === "single" ? "One lender against the SBA benchmark matched to its own industries"
+      : "Every lender with its own matched SBA benchmark (dashed, same colour); compare each lender only with its own dashed line") +
+      " · vintage = year of first disbursement · bank {{ W.full|lower }} from the first benchmark vintage";
+    legend();
+    draw("c-def", vy, creditSets("cum_def", vy), pct, true);
+    draw("c-loss", vy, creditSets("cum_loss", vy), pct, true);
+    draw("c-n", ay, origSets("loans", ay), int, false);          // origination charts are bank only in every mode
+    draw("c-amt", ay, origSets("gross", ay), money, false);
+    tables(vy, ay);
+  }
+
+  // controls
+  const yOpts = allYears.map((y) => `<option value="${y}">${esc(yl(y))}</option>`).join("");
+  document.getElementById("y-from").innerHTML = yOpts; document.getElementById("y-to").innerHTML = yOpts;
+  document.getElementById("y-from").addEventListener("change", (e) => { S.from = +e.target.value; if (S.from > S.to) S.to = S.from; render(); });
+  document.getElementById("y-to").addEventListener("change", (e) => { S.to = +e.target.value; if (S.to < S.from) S.from = S.to; render(); });
+  document.querySelectorAll("#y-presets button").forEach((b) => b.addEventListener("click", () => {
+    S.to = lastY; S.from = b.dataset.p === "all" ? allYears[0] : b.dataset.p === "10" ? lastY - 9 : 2008; render(); }));
+  document.querySelectorAll("#mode button").forEach((b) => b.addEventListener("click", () => { S.mode = b.dataset.m; render(); }));
+  const focus = document.getElementById("focus");
+  focus.innerHTML = L.map((l) => `<option value="${esc(id(l))}">${esc(l.name)} (${esc(l.state)})</option>`).join("");
+  focus.addEventListener("change", () => { S.focus = focus.value; render(); });
+
+  const sw = (bg) => `<span class="b" style="background:${bg}"></span>`;
+  const common = [`<span>Gap in a line = no observation (no loans), never zero</span>`];
+  if (PY) common.push(`<span>${sw("rgba(93,107,122,0.14)")}${esc(PY.label)} partial year (through ${esc(PY.through)}); its segment is faded</span>`);
+  document.getElementById("credit-key").innerHTML = common.concat(
+    RF ? [`<span>${sw("rgba(93,107,122,0.06)")}${RF}–${esc(yl(lastY))}: under 5 years seasoned, rates still rising</span>`] : [],
+    [`<span>Hollow marker = vintage with fewer than ${D.small_sample} bank loans</span>`, "<span>0.00% = observed: loans, none defaulted</span>"]).join("");
+  document.getElementById("orig-key").innerHTML = common.concat(["<span>A drop to 0 = a year with no loans originated (observed); before a lender's first loan: no line</span>"]).join("");
+  const pre = L.filter((l) => l.pre_benchmark_loans).map((l) => `${esc(l.name)} ${int(l.pre_benchmark_loans)}`);
+  document.getElementById("chart-notes").innerHTML = [
+    "Each SBA benchmark is the PRELIMINARY industry-matched SBA 7(a) benchmark for that lender's industries alone; compare a lender only with its own benchmark.",
+    "Rates are cumulative to the release date and not age-adjusted.",
+    ...(pre.length ? [`Credit charts start at ${vYears[0]}, the first benchmark vintage, as on each dashboard's Vintages tab. Bank loans in earlier vintages (included in the {{ W.full|lower }} totals): ${pre.join("; ")}.`] : []),
+    "All figures are each lender's own dashboard figures (Portfolio Analysis → Vintages; Lending Activity → Originations over time) for the same period and threshold."
+  ].map((t) => `<li>${t}</li>`).join("");
+  window.FBXTrends = render;                       // drawn when the Historical Trends tab is shown
+})();
+</script>
+<script>
+(function () {
+  const TABS = ["lenders", "benchmark", "trends"];
+  let tab = "{{ tab }}", basis = "full", cat = "total";
+  const BASIS_NOTE = {full: {{ W.full_long|tojson }},
+    fy: {{ W.fy_long|tojson }}{% if not any_pre %} + " No selected lender has earlier loans, so both bases are identical."{% endif %}};
+  function show() {
+    if (!TABS.includes(tab)) tab = "lenders";
+    document.querySelectorAll(".ctabs button[data-tab]").forEach((b) => { b.classList.toggle("on", b.dataset.tab === tab); b.setAttribute("aria-selected", b.dataset.tab === tab); });
+    TABS.forEach((t) => document.getElementById("tab-" + t).hidden = t !== tab);
+    document.querySelectorAll(".keep-tab").forEach((i) => i.value = tab);
+    document.querySelectorAll("#basis-sel button").forEach((b) => b.classList.toggle("on", b.dataset.b === basis));
+    document.querySelectorAll("tbody[data-basis]").forEach((t) => t.hidden = t.dataset.basis !== basis);
+    document.getElementById("basis-note").textContent = BASIS_NOTE[basis];
+    document.querySelectorAll("#cat-sel button[data-g]").forEach((b) => b.classList.toggle("on", b.dataset.g === cat));
+    document.querySelectorAll("tbody[data-cat]").forEach((t) => t.hidden = t.dataset.cat !== cat);
+    if (tab === "trends" && window.FBXTrends) window.FBXTrends();
+    const u = new URL(location.href); u.searchParams.set("tab", tab); history.replaceState(null, "", u);
+  }
+  document.querySelectorAll(".ctabs button[data-tab]").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; show(); }));
+  document.querySelectorAll("[data-go]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); tab = a.dataset.go; show(); window.scrollTo(0, 0); }));
+  document.querySelectorAll("#basis-sel button").forEach((b) => b.addEventListener("click", () => { basis = b.dataset.b; show(); }));
+  document.querySelectorAll("#cat-sel button[data-g]").forEach((b) => b.addEventListener("click", () => { cat = b.dataset.g; show(); }));
+  show();
+})();
+</script>
+{% endif %}
+{% endblock %}

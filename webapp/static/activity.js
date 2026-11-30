@@ -66,7 +66,8 @@
     root.querySelector("#act-basis").innerHTML = "Population: the lender's eligible SBA 7(a) loans in the release (all approval years), as in the Performance Summary. " +
       "Original unguaranteed = gross approval − SBA-guaranteed approval at origination; SBA FOIA data contains no current or outstanding balances. " +
       "Default status = LoanStatus CHGOFF or CLSLN." + (A.partial_year ? ` ${A.as_of.slice(0, 4)} is a partial year.` : "") +
-      " Growth figures compare with the immediately preceding period; a partial year (*) has none.";
+      " Growth figures compare with the immediately preceding period; a partial year (*) has none." +
+      (A.date_exceptions && A.date_exceptions.originations.loans ? ` ${int(A.date_exceptions.originations.loans)} loan(s) (${money(A.date_exceptions.originations.gross)}) have a published first disbursement date after the reporting date: they are Date exceptions, in the totals but in no period.` : "");
   }
 
   // ------------------------------------------------------------------------------------------- originations
@@ -123,6 +124,7 @@
       "Right: when charge-offs happened, by charge-off date, whatever the loan's origination year. The two are different populations and are not a rate of each other. " +
       (E.undated.loans ? `${int(E.undated.loans)} loan(s) in default status have no charge-off date and are not shown by year. ` : "") +
       (E.dated_not_in_default_status ? `${int(E.dated_not_in_default_status)} loan(s) carry a charge-off date but are not in default status and are excluded. ` : "") +
+      (E.date_exceptions && E.date_exceptions.loans ? `${int(E.date_exceptions.loans)} charge-off(s) dated after the reporting date (or on loans disbursed after it) are Date exceptions: counted in totals, shown in no year. ` : "") +
       "No unguaranteed share of losses is calculated (FalconBridge has not confirmed a method).";
   }
 

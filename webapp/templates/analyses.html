@@ -2,11 +2,19 @@
 {% block content %}
 <h1>Saved analyses</h1>
 {% if not items %}<p>No saved analyses yet. <a href="/">Start a new analysis</a> and choose <em>Save analysis</em> on the dashboard.</p>{% else %}
-<table class="data"><thead><tr><th>Saved</th><th>Bank</th><th>FDIC cert</th><th>Period</th><th class="num">Threshold</th><th>Loan group</th><th>Excel workbook</th><th></th></tr></thead><tbody>
-{% for a in items %}{% set c = a.criteria %}<tr>
+<form method="get" action="/compare/saved" id="cmp-saved">
+<p class="muted">Select two or more saved analyses and choose <em>Compare selected</em>. They are compared only when they
+  share the same SBA FOIA release, reporting date, approval window, threshold and calculation versions; otherwise the
+  differences are listed and no figures are placed side by side.</p>
+<table class="data"><thead><tr><th>Compare</th><th>Saved</th><th>Bank</th><th>FDIC cert</th><th>Period</th><th>Analysis horizon</th><th class="num">Threshold</th><th>Loan group</th><th>Excel workbook</th><th></th></tr></thead><tbody>
+{% for a in items %}{% set c = a.criteria %}{% set h = a.basis.horizon %}<tr>
+<td><input type="checkbox" name="a" value="{{ a.id }}" aria-label="Compare {{ c.bank_name }} saved {{ a.created }}"></td>
 <td>{{ a.created }}</td><td>{{ c.bank_name }}, {{ c.bank_state }}</td><td>{{ c.cert or "none" }}</td><td>{{ c.as_of }}</td>
+<td>{% if h.filter %}{{ h.label }}<br><small class="muted">approved {{ h.start }} to {{ h.end }}</small>{% elif h.recorded %}Full available history{% else %}Full history<br><small class="muted">saved before analysis horizons</small>{% endif %}</td>
 <td class="num">${{ "{:,}".format(c.threshold) }}</td><td>{{ {"total": "All loans", "above": "Above", "below": "At or below", "both": "Both groups"}[a.view] }}</td>
 <td>{% if a.job %}{% if a.job.status == "succeeded" %}<a href="/jobs/{{ a.job.id }}/download">{{ a.job.result.file }}</a>{% else %}<a href="/jobs/{{ a.job.id }}">{{ a.job.status }}</a>{% endif %}{% endif %}</td>
-<td style="white-space:nowrap"><a class="button primary" href="/analyses/{{ a.id }}/executive">Executive summary</a> <a class="button" href="/analyses/{{ a.id }}/evidence">Evidence</a> <a class="button" href="/analyses/{{ a.id }}/claims">Claims</a> <a class="button" href="/analyses/{{ a.id }}">Dashboard</a></td></tr>{% endfor %}
-</tbody></table>{% endif %}
+<td style="white-space:nowrap">{% if h.filter %}<button type="button" disabled title="The Executive summary, Evidence and Claims views are written for Full history; not yet available for an analysis horizon">Executive summary</button> <a class="button primary" href="/analyses/{{ a.id }}">Dashboard</a>{% else %}<a class="button primary" href="/analyses/{{ a.id }}/executive">Executive summary</a> <a class="button" href="/analyses/{{ a.id }}/evidence">Evidence</a> <a class="button" href="/analyses/{{ a.id }}/claims">Claims</a> <a class="button" href="/analyses/{{ a.id }}">Dashboard</a>{% endif %}</td></tr>{% endfor %}
+</tbody></table>
+<p><button type="submit" class="primary">Compare selected</button></p>
+</form>{% endif %}
 {% endblock %}

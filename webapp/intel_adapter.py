@@ -441,6 +441,8 @@ def _check_consistency(p):
                 raise EvidenceError(f"bank.{h}.{g}.total.loans missing")
             for dim in ("vintage", "industry"):
                 s = sum(r.get("loans") or 0 for r in blk[dim])
+                if dim == "vintage":            # F5: year rows plus the Date exceptions row reconcile to the total
+                    s += ((blk.get("date_exceptions") or {}).get("loans") or 0)
                 if s != t:
                     raise EvidenceError(f"inconsistent payload: bank.{h}.{g} {dim} loans sum {s} != total {t}")
         if {"above", "below"} <= set(groups):

@@ -73,3 +73,16 @@ BENCHMARK_STANDARD_MIN = 350000      # Standard: GrossApproval > 350,000 ("GT 35
 BENCHMARK_CRE_MIN_TERM = 120         # CRE: TermInMonths > 120 ("GT 10 Yrs"); Non-CRE: the rest
 BENCHMARK_FIRST_VINTAGE = 1999       # first vintage row with benchmark formulas in the template (rows 29-56)
 SH_BENCH_NOTES = "Benchmark_Notes"
+
+# --- Version identifiers (governance): each changes independently and is recorded in Generation_Info and the dashboard
+# payload. A new identifier is NEVER registered as verified automatically (webapp/intel_adapter.VERIFIED_VERSIONS).
+FINANCIAL_METHODOLOGY = ("fm-1.1 (PerformanceSummary K:W definitions of stage1-1.5; 1.1: average loan age over active "
+                         "loans with a valid age only, n/a when none (F2); placement of records dated after the "
+                         "reporting date in Date exceptions rows and columns (F4))")
+VALIDATION_METHODOLOGY = ("val-2.1 (every check reported PASS or FAIL, errors and missing values are FAIL (F3); "
+                          "reconciliation of year rows / columns plus Date exceptions to complete totals (F5); 2.1: "
+                          "analysis-horizon checks for a date-filtered horizon - approval window, population and vintage "
+                          "coverage reconciliation (Step 6))")
+WORKBOOK_LAYOUT = ("layout-4 (Data_Quality_Exceptions sheet; Date exceptions rows and columns in PerformanceSummary, "
+                   "Threshold_Analysis and the supporting year grids; Validation reconciliation section; 4: "
+                   "Analysis_Horizon sheet, added last, for a date-filtered analysis horizon only)")

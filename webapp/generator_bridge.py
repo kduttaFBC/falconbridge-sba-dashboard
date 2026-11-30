@@ -13,6 +13,9 @@ from . import settings
 sys.path.insert(0, str(settings.GENERATOR_DIR))
 import benchmark as B                     # noqa: E402  (generator modules, imported as-is)
 import config as GC                       # noqa: E402
+import data_quality as DQ                 # noqa: E402
+import horizon as HZ                      # noqa: E402
+import horizon_report as HR               # noqa: E402
 import generate_bank_workbook as G        # noqa: E402
 import source_data as S                   # noqa: E402
 import threshold_analysis as TA           # noqa: E402
@@ -95,15 +98,18 @@ def entry(period, bank_name, bank_state):
     return directory(period).get((bank_name, bank_state))
 
 
-def generate(period, selection, output_dir, inputs, log, threshold=None):
+def generate(period, selection, output_dir, inputs, log, threshold=None, horizon=None):
+    """horizon = {"kind", "start", "end"} as selected (start / end for a custom range only); resolved by the generator
+    against the release AsOfDate with the dashboard's rules. None = Full history."""
     folder = periods()[period]
     return G.generate(selection, folder, period_date(period), output_dir=output_dir, overwrite=False, log=log,
-                      inputs=inputs, threshold=threshold)
+                      inputs=inputs, threshold=threshold, horizon=horizon)
 
 
 SelectionError, SourceError = S.LenderSelectionError, S.SourceError
 REQUIRED_SHEETS = ("PerformanceSummary", "FOIA", "Benchmark_Notes", "Combined_Sector", "Generation_Info", "Validation",
-                   "Threshold_Analysis")
+                   "Threshold_Analysis", "Data_Quality_Exceptions")
+HORIZON_SHEET = HR.SHEET                  # present only for a date-filtered horizon
 
 
 def post_checks(path):
@@ -133,6 +139,13 @@ def post_checks(path):
     ta = wb["Threshold_Analysis"]
     gi["_threshold"], gi["_threshold_checks"] = ta["B3"].value, ta["B5"].value
     gi["_titles"] = (wb["PerformanceSummary"]["AJ2"].value, wb["PerformanceSummary"]["AV2"].value)
+    if HORIZON_SHEET in wb.sheetnames:                     # Step 6: the window as written on Analysis_Horizon
+        hs = wb[HORIZON_SHEET]
+        iso = lambda v: v.date().isoformat() if hasattr(v, "date") else str(v)   # noqa: E731
+        gi["_horizon_sheet"] = {"kind": hs[HR.CELL["kind"]].value, "start": iso(hs[HR.CELL["start"]].value),
+                                "end": iso(hs[HR.CELL["end"]].value), "as_of": iso(hs[HR.CELL["as_of"]].value)}
+    else:
+        gi["_horizon_sheet"] = None
     wb.close()
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     return checks, gi, n_val, sha

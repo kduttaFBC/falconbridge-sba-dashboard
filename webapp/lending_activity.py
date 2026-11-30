@@ -122,12 +122,15 @@ def compute(rows, status_map, as_of):
     chars = {k: defaultdict(_Acc) for k, _, _ in CHARACTERISTICS}
     ind_year = defaultdict(lambda: defaultdict(lambda: [0, 0.0, 0.0]))         # industry -> year -> [n, gross, ung]
     total = _Acc()
+    dx_orig, dx_events = _Acc(), {"loans": 0, "gross": 0.0, "unguar": 0.0, "gross_chargeoff": 0.0}   # F4
     for r in rows:
         d = parse_date(r[C.F_FIRST_DISBURSEMENT])
         dflt = is_def(r)
         y, q = quarter_of(d)
-        for acc in (ann[y], qtr[(y, q)], total, states["project"][(r.get("ProjectState") or "").strip() or "Not reported"],
-                    states["borrower"][(r.get("BorrState") or "").strip() or "Not reported"]):
+        late = d > as_of                     # F4: disbursed after the AsOfDate -> Date exceptions, not a period
+        periods = (dx_orig,) if late else (ann[y], qtr[(y, q)])
+        for acc in periods + (total, states["project"][(r.get("ProjectState") or "").strip() or "Not reported"],
+                              states["borrower"][(r.get("BorrState") or "").strip() or "Not reported"]):
             acc.add(r, dflt)
         for key, field, _ in CHARACTERISTICS:
             if field is None:
@@ -137,13 +140,19 @@ def compute(rows, status_map, as_of):
                 label = RATE_TYPE.get(raw, raw) if key == "rate_type" else raw
             chars[key][label or "Not reported"].add(r, dflt)
         sector = r.get(C.F_SECTOR) or C.NA_SECTOR
-        cell = ind_year[sector][y]
         g, gu = _f(r, "GrossApproval"), _f(r, "SBAGuaranteedApproval")
-        cell[0] += 1
-        cell[1] += g
-        cell[2] += g - gu
+        if not late:
+            cell = ind_year[sector][y]
+            cell[0] += 1
+            cell[1] += g
+            cell[2] += g - gu
         co = (r.get("ChargeOffDate") or "").strip()
-        if dflt and co:
+        if dflt and co and (late or parse_date(co) > as_of):          # F4: event or disbursement after the AsOfDate
+            dx_events["loans"] += 1
+            dx_events["gross"] += g
+            dx_events["unguar"] += g - gu
+            dx_events["gross_chargeoff"] += _f(r, "GrossChargeOffAmount")
+        elif dflt and co:
             cd = parse_date(co)
             for book, k in ((ev_ann, cd.year), (ev_qtr, quarter_of(cd))):
                 e = book[k]
@@ -159,6 +168,9 @@ def compute(rows, status_map, as_of):
             dated_not_default += 1
     if not rows:
         return {"version": ACTIVITY_VERSION, "empty": True}
+    if not ann:                                  # every loan is a Date exception: no period to show
+        return {"version": ACTIVITY_VERSION, "empty": True, "date_exceptions": {"originations": dx_orig.out(),
+                                                                                 "chargeoff_events": dx_events}}
     first = min(ann)
     last_y, last_q = quarter_of(as_of)
     years = list(range(first, max(max(ann), last_y) + 1))
@@ -187,7 +199,7 @@ def compute(rows, status_map, as_of):
               if ev_years else [],
               "quarterly": [dict(period=f"{k[0]}Q{k[1]}", label=f"Q{k[1]} {k[0]}", **ev_qtr[k])
                             for k in _quarter_range(min(ev_qtr), max(ev_qtr))] if ev_qtr else [],
-              "undated": undated, "dated_not_in_default_status": dated_not_default}
+              "undated": undated, "dated_not_in_default_status": dated_not_default, "date_exceptions": dx_events}
     for book in ("annual", "quarterly"):
         for e in events[book]:
             for k in ("loans", "gross", "unguar", "gross_chargeoff"):
@@ -232,6 +244,9 @@ def compute(rows, status_map, as_of):
             "partial_year": as_of.month != 12 or as_of.day != 31,
             "totals": tot, "recent": recent, "annual": annual, "quarterly": quarterly, "chargeoff_events": events,
             "geography": geo, "characteristics": characteristics, "industry_year": industry_year,
+            "date_exceptions": {"originations": dx_orig.out(), "chargeoff_events": dx_events,
+                                "note": "Loans disbursed, and charge-offs dated, after the reporting date (published "
+                                        "dates): counted in totals, shown in no period (F4)."},
             "concentration_by_year": conc, "size_bands": [b[2] for b in SIZE_BANDS]}
 
 

@@ -17,11 +17,25 @@ from openpyxl.utils import get_column_letter as L
 import benchmark as B
 import config as C
 from source_data import parse_date
+from template_populator import reason_formula, result_formula
 from validation import Group, _f
 
 SHEET = "Threshold_Analysis"
 FY_START = C.BENCHMARK_FIRST_FY
 HISTORIES = [("full", "Full history (all approval years)"), ("fy2000", f"FY{FY_START} onward (benchmark comparison basis)")]
+
+
+def histories(horizon=None):
+    """Block titles. Step 6: under a date-filtered analysis horizon the 'full' block is the selected period (approval
+    window) and the FY2000 block its FY2000-onward part (D5); Full history keeps the existing titles."""
+    if not (horizon and horizon.get("filter")):
+        return HISTORIES
+    s, e = horizon["start"], horizon["end"]
+    return [("full", f"Selected period (loans approved {s} to {e})"),
+            ("fy2000", f"Selected period, FY{FY_START} onward (approved {max(s, '1999-10-01')} to {e}; benchmark "
+                       "comparison basis)")]
+
+
 GROUPS = [("total", "Total"), ("above", "Above threshold"), ("below", "At or below threshold")]
 USD, PCT, INT, NUM = "#,##0", "0.00%", "#,##0", "0.0"
 # key, heading, number format, kind ("sum" measures reconcile above + at-or-below = total)
@@ -33,7 +47,7 @@ MEASURES = [
     ("avg", "Average original loan ($)", USD, "ratio"),
     ("active", "Active loans (#)", INT, "sum"),
     ("active_orig", "Original amount of active loans ($) - not a balance", USD, "sum"),
-    ("age", "Average age of active loans (months)", NUM, "ratio"),
+    ("age", "Average age of active loans with a valid age (months)", NUM, "ratio"),
     ("chgoff", "Charged-off loans (#)", INT, "sum"),
     ("chgoff_orig", "Original amount of charged-off loans ($)", USD, "sum"),
     ("chgoff_amt", "Gross charge-off amount ($)", USD, "sum"),
@@ -60,7 +74,8 @@ def measures(rows, status_map, as_of):
     pif = sum(_f(r, "GrossApproval") for r in g.orig if status_map[r[C.F_LOAN_STATUS].strip()] == "P I F")
     purch = g.raw("PURCH(NOT C/O)")
     return {"loans": g.K, "orig": g.M, "guar": guar, "unguar": g.M - guar, "avg": _div(g.M, g.K),
-            "active": g.L, "active_orig": g.P, "age": _div(g.age, g.L), "chgoff": g.R, "chgoff_orig": g.co_orig,
+            "active": g.L, "active_orig": g.P, "age": _div(g.age, g.L_age), "age_loans": g.L_age,
+            "age_excluded": g.L - g.L_age, "chgoff": g.R, "chgoff_orig": g.co_orig,
             "chgoff_amt": g.co_amt, "pif_orig": pif, "purch_orig": purch, "cum_def": _div(g.co_orig, g.M),
             "severity": _div(g.co_amt, g.co_orig), "cum_loss": _div(g.co_amt, g.M), "pif_pct": _div(pif, g.M),
             "purch_pct": _div(purch, g.M)}
@@ -76,18 +91,38 @@ def in_fy2000(row):
     return bool(v) and float(v) >= FY_START
 
 
+DX = "Date exceptions"          # F4: loans disbursed after the AsOfDate (published dates; see Data_Quality_Exceptions)
+
+
 def row_keys(years, sector_labels, subprograms):
-    return ([("total", "TOTAL")] + [("v", y) for y in years] + [("i", s) for s in sector_labels]
+    return ([("total", "TOTAL")] + [("v", y) for y in years] + [("v", DX)] + [("i", s) for s in sector_labels]
             + [("s", s) for s in subprograms])
 
 
-def _key_of(row, kind):
+def vintage_of(row, as_of):
+    """F4: the year of FirstDisbursementDate, or DX when the loan was disbursed after the AsOfDate."""
+    d = parse_date(row[C.F_FIRST_DISBURSEMENT])
+    return DX if d > as_of else d.year
+
+
+def event_year(row, field, as_of):
+    """F4: the year of a payoff / charge-off date when both it and the disbursement are on or before the AsOfDate;
+    DX otherwise; None without a date."""
+    t = (row.get(field) or "").strip()
+    if not t:
+        return None
+    d, fd = parse_date(t), parse_date(row[C.F_FIRST_DISBURSEMENT])
+    return DX if d > as_of or fd > as_of else d.year
+
+
+def _key_of(row, kind, as_of):
     if kind == "v":
-        return parse_date(row[C.F_FIRST_DISBURSEMENT]).year
+        return vintage_of(row, as_of)
     return row[C.F_SECTOR] if kind == "i" else row[C.F_SUBPROGRAM]
 
 
 def compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms):
+    years = [y for y in years if y != DX]
     """{"blocks": {(history, group): {(kind, key): measures}}, "chgoff_by_year": ..., "status": ...}."""
     hist_rows = {"full": rows, "fy2000": [r for r in rows if in_fy2000(r)]}
     blocks = {}
@@ -97,28 +132,30 @@ def compute(rows, status_map, as_of, threshold, years, sector_labels, subprogram
             buckets = {k: defaultdict(list) for k in ("v", "i", "s")}
             for r in rs:
                 for k in buckets:
-                    buckets[k][_key_of(r, k)].append(r)
+                    buckets[k][_key_of(r, k, as_of)].append(r)
             out = {}
             for kind, key in row_keys(years, sector_labels, subprograms):
                 out[(kind, key)] = measures(rs if kind == "total" else buckets[kind].get(key, []), status_map, as_of)
             blocks[(h, gk)] = out
     # charge-offs by year of ChargeOffDate (status group CHGOFF, as in K:W) and loan status, full history
     groups = {gk: [r for r in rows if gk == "total" or is_above(r, threshold) == (gk == "above")] for gk, _ in GROUPS}
-    chg_years = sorted({parse_date(r["ChargeOffDate"]).year for r in rows
-                        if status_map[r[C.F_LOAN_STATUS].strip()] == "CHGOFF" and r["ChargeOffDate"].strip()})
+    chg_years = sorted({y for r in rows if status_map[r[C.F_LOAN_STATUS].strip()] == "CHGOFF"
+                        for y in [event_year(r, "ChargeOffDate", as_of)] if isinstance(y, int)})
     by_year = {}
     for gk, rs in groups.items():
         co = [r for r in rs if status_map[r[C.F_LOAN_STATUS].strip()] == "CHGOFF"]
         d = {y: [0, 0.0] for y in chg_years}
+        dx = [0, 0.0]
         undated = 0
         for r in co:
-            if r["ChargeOffDate"].strip():
-                v = d[parse_date(r["ChargeOffDate"]).year]
-                v[0] += 1
-                v[1] += _f(r, "GrossChargeOffAmount")
-            else:
+            y = event_year(r, "ChargeOffDate", as_of)
+            if y is None:
                 undated += 1
-        by_year[gk] = {"years": d, "undated": undated}
+                continue
+            v = dx if y == DX else d[y]
+            v[0] += 1
+            v[1] += _f(r, "GrossChargeOffAmount")
+        by_year[gk] = {"years": d, "undated": undated, "date_exceptions": dx}
     statuses = sorted({r[C.F_LOAN_STATUS].strip() for r in rows})
     status = {gk: {s: [sum(1 for r in rs if r[C.F_LOAN_STATUS].strip() == s),
                        sum(_f(r, "GrossApproval") for r in rs if r[C.F_LOAN_STATUS].strip() == s)] for s in statuses}
@@ -145,14 +182,15 @@ def layout(years, sector_labels, subprograms, chg_years, statuses):
     r += 2
     co_head = r
     co_rows = {y: co_head + 2 + i for i, y in enumerate(chg_years)}
-    co_undated = co_head + 2 + len(chg_years)
+    co_dx = co_head + 2 + len(chg_years)
+    co_undated = co_dx + 1
     r = co_undated + 3
     st_head = r
     st_rows = {s: st_head + 2 + i for i, s in enumerate(statuses)}
     checks_head = st_head + 2 + len(statuses) + 2
     blocks = {(h, g): i for i, (h, g) in enumerate((h, g) for h, _ in HISTORIES for g, _ in GROUPS)}
     return {"rows": rows, "first": first, "last": last, "blocks": blocks, "co_head": co_head, "co_rows": co_rows,
-            "co_undated": co_undated, "st_head": st_head, "st_rows": st_rows, "checks_head": checks_head,
+            "co_undated": co_undated, "co_dx": co_dx, "st_head": st_head, "st_rows": st_rows, "checks_head": checks_head,
             "cell": lambda h, g, kind_key, mkey: f"{L(_col(blocks[(h, g)], MKEYS.index(mkey)))}{rows[kind_key]}"}
 
 
@@ -162,7 +200,9 @@ def _ops(threshold):
     return (">=", "<") if threshold % 2 else (">", "<=")
 
 
-def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
+def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels, horizon=None):
+    hist = dict(histories(horizon))
+    scope = "selected period" if horizon and horizon.get("filter") else "full history"
     years = sorted(ps_info["year_rows"])
     subprograms = list(ps_info["subprogram_row_map"])
     res = compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms)
@@ -187,7 +227,7 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
                 "(see Benchmark_Notes).")
     for (h, gk), b in lay["blocks"].items():
         c0 = _col(b, 0)
-        ht = dict(HISTORIES)[h]
+        ht = hist[h]
         gt = {"total": "Total", "above": f"Above {lab}", "below": f"At or below {lab}"}[gk]
         ws.cell(8, c0, f"{ht} - {gt}").font = bold
         for m, (_, heading, fmt, _) in enumerate(MEASURES):
@@ -204,7 +244,9 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
                "s": "Subprogram"}
     seen = set()
     crit_row = {"total": ",FOIA!$AS:$AS,PerformanceSummary!$K$2",          # the template's bank key (as in K6)
-                "v": ",FOIA!$AO:$AO,$A{r}", "i": ",FOIA!$Z:$Z,$A{r}", "s": ",FOIA!$U:$U,$A{r}"}
+                "v": ',FOIA!$AO:$AO,$A{r},FOIA!$S:$S,"<="&FOIA!$AW$2',   # F4: disbursed on or before the AsOfDate
+                "dx": ',FOIA!$S:$S,">"&FOIA!$AW$2',                       # F4: Date exceptions row
+                "i": ",FOIA!$Z:$Z,$A{r}", "s": ",FOIA!$U:$U,$A{r}"}
     crit_grp = {"total": "", "above": f',FOIA!$O:$O,"{up}"&$B$4', "below": f',FOIA!$O:$O,"{down}"&$B$4'}
     crit_hist = {"full": "", "fy2000": f',FOIA!$R:$R,">={FY_START}"'}
     for (kind, key), r in lay["rows"].items():
@@ -216,13 +258,14 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
             ws.cell(r, 2, "All eligible loans").font = bold
         else:
             cell = ws.cell(r, 1, key)
-            if isinstance(key, str) and key.startswith("="):
+            if isinstance(key, str):
                 cell.data_type = "s"
-            lbl = ws.cell(r, 2, key if kind != "v" else f"Vintage {key}")
+            lbl = ws.cell(r, 2, key if kind != "v" else (f"Vintage {key}" if key != DX else
+                                                         "Date exceptions: disbursed after the reporting date"))
             if isinstance(key, str) and key.startswith("="):
                 lbl.data_type = "s"
         for (h, gk), b in lay["blocks"].items():
-            x = crit_row[kind].format(r=r) + crit_grp[gk] + crit_hist[h]
+            x = crit_row["dx" if key == DX else kind].format(r=r) + crit_grp[gk] + crit_hist[h]
             a = {mk: f"{L(_col(b, i))}{r}" for i, mk in enumerate(MKEYS)}
             f = {
                 "loans": f'=COUNTIFS(FOIA!$AX:$AX,"<>COMMIT"{x})',
@@ -232,8 +275,9 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
                 "avg": f'=IF({a["loans"]}=0,"{NA}",{a["orig"]}/{a["loans"]})',
                 "active": f'=COUNTIFS(FOIA!$AX:$AX,"EXEMPT",FOIA!$AV:$AV,TRUE{x})',
                 "active_orig": f'=SUMIFS(FOIA!$O:$O,FOIA!$AX:$AX,"EXEMPT",FOIA!$AV:$AV,TRUE{x})',
-                "age": f'=IF({a["active"]}=0,"{NA}",SUMIFS(FOIA!$AT:$AT,FOIA!$AX:$AX,"EXEMPT",FOIA!$AV:$AV,TRUE{x})'
-                       f'/{a["active"]})',
+                "age": (f'=IF(COUNTIFS(FOIA!$AT:$AT,">=0",FOIA!$AX:$AX,"EXEMPT",FOIA!$AV:$AV,TRUE{x})=0,"{NA}",'
+                        f'SUMIFS(FOIA!$AT:$AT,FOIA!$AX:$AX,"EXEMPT",FOIA!$AV:$AV,TRUE{x})'
+                        f'/COUNTIFS(FOIA!$AT:$AT,">=0",FOIA!$AX:$AX,"EXEMPT",FOIA!$AV:$AV,TRUE{x}))'),   # F2
                 "chgoff": f'=COUNTIFS(FOIA!$AX:$AX,"CHGOFF"{x})',
                 "chgoff_orig": f'=SUMIFS(FOIA!$O:$O,FOIA!$AX:$AX,"CHGOFF"{x})',
                 "chgoff_amt": f'=SUMIFS(FOIA!$AL:$AL,FOIA!$AX:$AX,"CHGOFF"{x})',
@@ -251,7 +295,7 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
 
     # --- charge-offs by charge-off year (full history)
     r0 = lay["co_head"]
-    ws.cell(r0, 1, "Charge-offs by year of ChargeOffDate (loans in status group CHGOFF; full history)").font = bold
+    ws.cell(r0, 1, "Charge-offs by year of ChargeOffDate (loans in status group CHGOFF; " + scope + ")").font = bold
     ws.cell(r0 + 1, 1, "Year").font = bold
     for j, (gk, gt) in enumerate(GROUPS):
         name = {"total": "Total", "above": f"Above {lab}", "below": f"At or below {lab}"}[gk]
@@ -261,8 +305,18 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
         ws.cell(r, 1, y)
         for j, (gk, _) in enumerate(GROUPS):
             x = crit_grp[gk]
-            ws.cell(r, 3 + 2 * j, f'=COUNTIFS(FOIA!$AX:$AX,"CHGOFF",FOIA!$AQ:$AQ,$A{r}{x})').number_format = INT
-            ws.cell(r, 4 + 2 * j, f'=SUMIFS(FOIA!$AL:$AL,FOIA!$AX:$AX,"CHGOFF",FOIA!$AQ:$AQ,$A{r}{x})').number_format = USD
+            ok = ',FOIA!$S:$S,"<="&FOIA!$AW$2,FOIA!$AK:$AK,"<="&FOIA!$AW$2'      # F4: dated on or before
+            ws.cell(r, 3 + 2 * j, f'=COUNTIFS(FOIA!$AX:$AX,"CHGOFF",FOIA!$AQ:$AQ,$A{r}{ok}{x})').number_format = INT
+            ws.cell(r, 4 + 2 * j, f'=SUMIFS(FOIA!$AL:$AL,FOIA!$AX:$AX,"CHGOFF",FOIA!$AQ:$AQ,$A{r}{ok}{x})').number_format = USD
+    rd = lay["co_dx"]                       # F4: charge-off or disbursement dated after the AsOfDate
+    ws.cell(rd, 1, DX).data_type = "s"
+    ws.cell(rd, 2, "Date exceptions: charge-off or disbursement after the reporting date")
+    for j, (gk, _) in enumerate(GROUPS):
+        x = crit_grp[gk]
+        a = f'FOIA!$AX:$AX,"CHGOFF",FOIA!$AK:$AK,">"&FOIA!$AW$2{x}'
+        b = f'FOIA!$AX:$AX,"CHGOFF",FOIA!$AK:$AK,"<="&FOIA!$AW$2,FOIA!$S:$S,">"&FOIA!$AW$2{x}'
+        ws.cell(rd, 3 + 2 * j, f"=COUNTIFS({a})+COUNTIFS({b})").number_format = INT
+        ws.cell(rd, 4 + 2 * j, f"=SUMIFS(FOIA!$AL:$AL,{a})+SUMIFS(FOIA!$AL:$AL,{b})").number_format = USD
     ru = lay["co_undated"]
     ws.cell(ru, 1, "No ChargeOffDate")
     ws.cell(ru, 2, "Charged-off loans without a ChargeOffDate (not in any year row)")
@@ -270,14 +324,14 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
     for j, (gk, _) in enumerate(GROUPS):
         total_cell = lay["cell"]("full", gk, ("total", "TOTAL"), "chgoff")
         rng = f"{L(3 + 2 * j)}{first_co}:{L(3 + 2 * j)}{last_co}"
-        ws.cell(ru, 3 + 2 * j, f"={total_cell}-SUM({rng})" if res["chgoff_years"] else f"={total_cell}")
+        # year rows and the Date exceptions row (always present) are subtracted from the total
+        ws.cell(ru, 3 + 2 * j, f"={total_cell}-SUM({rng})")
         ws.cell(ru, 4 + 2 * j, f"={lay['cell']('full', gk, ('total', 'TOTAL'), 'chgoff_amt')}-SUM("
-                               f"{L(4 + 2 * j)}{first_co}:{L(4 + 2 * j)}{last_co})" if res["chgoff_years"] else
-                f"={lay['cell']('full', gk, ('total', 'TOTAL'), 'chgoff_amt')}")
+                               f"{L(4 + 2 * j)}{first_co}:{L(4 + 2 * j)}{last_co})")
 
     # --- loan status (raw LoanStatus, full history)
     r0 = lay["st_head"]
-    ws.cell(r0, 1, "Loan status as of the FOIA AsOfDate (LoanStatus as published; full history)").font = bold
+    ws.cell(r0, 1, "Loan status as of the FOIA AsOfDate (LoanStatus as published; " + scope + ")").font = bold
     ws.cell(r0 + 1, 1, "LoanStatus").font = bold
     for j, (gk, _) in enumerate(GROUPS):
         name = {"total": "Total", "above": f"Above {lab}", "below": f"At or below {lab}"}[gk]
@@ -295,9 +349,9 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
     for (h, gk), b in lay["blocks"].items():
         m = res["blocks"][(h, gk)][("total", "TOTAL")]
         for mk, label, fmt, _ in MEASURES:
-            checks.append((f"{dict(HISTORIES)[h]} - {dict(GROUPS)[gk]}", label,
+            checks.append((f"{hist[h]} - {dict(GROUPS)[gk]}", label,
                            lay["cell"](h, gk, ("total", "TOTAL"), mk), m[mk], fmt))
-    for h, ht in HISTORIES:
+    for h, ht in hist.items():
         for i, (mk, label, fmt, kind) in enumerate(MEASURES):
             if kind != "sum":
                 continue
@@ -305,6 +359,18 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
                               f"{L(_col(lay['blocks'][(h, gk)], i))}{lay['last']}")
             checks.append((f"Partition - {ht}", f"{label}: rows where above + at or below <> total",
                            f"=SUMPRODUCT(--(ABS({rng('above')}+{rng('below')}-{rng('total')})>0.005))", 0, INT))
+    # F5: vintage rows + the Date exceptions row = TOTAL, for every additive measure of every block
+    vr = [lay["rows"][("v", y)] for y in years]
+    dxr = lay["rows"][("v", DX)]
+    for (h, gk), b in lay["blocks"].items():
+        for i, (mk, label, fmt, kind) in enumerate(MEASURES):
+            if kind != "sum":
+                continue
+            col = L(_col(b, i))
+            tot = lay["cell"](h, gk, ("total", "TOTAL"), mk)
+            checks.append((f"Reconciliation (F5) - {hist[h]} - {dict(GROUPS)[gk]}",
+                           f"{label}: vintage rows + Date exceptions - TOTAL",
+                           f"=SUM({col}{min(vr)}:{col}{max(vr)})+{col}{dxr}-{tot}", 0, fmt))
     r20 = ps_info["benchmark_rows"]["vintage_header"]
     for row, rlabel in ((6, "row 6"), (r20, f"row {r20} (vintage total)")):
         for off, label in ((0, "loans"), (1, "original GrossApproval"), (4, "active loans"),
@@ -324,14 +390,20 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels):
         cref.data_type = "s"
         e = ws.cell(i, 4, exp)
         g = ws.cell(i, 5, ref if ref.startswith("=") else f'=IF({ref}="","",{ref})')
-        ws.cell(i, 6, f'=IF(AND(ISNUMBER(D{i}),ISNUMBER(E{i})),E{i}-D{i},"")')
-        ws.cell(i, 7, f'=IF(AND(ISNUMBER(D{i}),ISNUMBER(E{i})),IF(ABS(E{i}-D{i})<=1E-9*MAX(1,ABS(D{i})),"PASS","FAIL"),'
-                      f'IF(E{i}&""=D{i}&"","PASS","FAIL"))')
+        ws.cell(i, 6, f'=IF(OR(ISERROR(D{i}),ISERROR(E{i})),"",IF(AND(ISNUMBER(D{i}),ISNUMBER(E{i})),E{i}-D{i},""))')
+        ws.cell(i, 7, result_formula(f"D{i}", f"E{i}"))                       # F3: errors / missing values = FAIL
+        ws.cell(i, 8, reason_formula(f"D{i}", f"E{i}", f"G{i}"))
         e.number_format = g.number_format = fmt
     last = r0 + 1 + len(checks)
+    g_rng, h_rng = f"G{r0 + 2}:G{last}", f"H{r0 + 2}:H{last}"
     ws["A5"], ws["B5"] = "Checks on this sheet", len(checks)
-    ws["C5"], ws["D5"] = "PASS", f'=COUNTIF(G{r0 + 2}:G{last},"PASS")'
-    ws["E5"], ws["F5"] = "FAIL", f'=COUNTIF(G{r0 + 2}:G{last},"FAIL")'
+    ws["C5"], ws["D5"] = "PASS", f'=COUNTIF({g_rng},"PASS")'
+    ws["E5"], ws["F5"] = "FAIL (every check not PASS)", "=B5-D5"            # F3: PASS + FAIL = checks
+    ws["G5"], ws["H5"] = "of which calculation errors", f'=COUNTIF({h_rng},"calculation error")'
+    ws["I5"] = "PASS + FAIL = Checks"
+    ws["J5"] = (f'=IF(AND(D5+F5=B5,COUNTIF({g_rng},"PASS")+COUNTIF({g_rng},"FAIL")=B5),"RECONCILED",'
+                f'"NOT RECONCILED")')
+    ws.cell(r0 + 1, 8, "Failure reason").font = bold
     for a in ("A3", "A4", "A5"):
         ws[a].font = bold
     ws.freeze_panes = "C10"
@@ -377,15 +449,17 @@ def _bench_total(rows):
             "purch_pct": sum(nz(r["purch_pct"]) * r["orig"] for r in rows) / N if N else NA}
 
 
-def benchmark_view(tabs, sector_labels):
+def benchmark_view(tabs, sector_labels, last_year=C.TEMPLATE_HIDDEN_TAB_LAST_YEAR):
     """The PerformanceSummary benchmark values shown by the dashboard (groups All, Standard = above the threshold,
-    Small = at or below): row 6, vintage rows 1999-2026, the lender's sector rows."""
+    Small = at or below): row 6, vintage rows 1999 to the reporting year, the Date exceptions row (F4), the lender's
+    sector rows."""
     out = {}
-    years = range(C.BENCHMARK_FIRST_VINTAGE, C.TEMPLATE_HIDDEN_TAB_LAST_YEAR + 1)
+    years = range(C.BENCHMARK_FIRST_VINTAGE, max(C.TEMPLATE_HIDDEN_TAB_LAST_YEAR, last_year) + 1)
     for sfx, key, name in BENCH_VIEW_GROUPS:
         sec = {s: _bench_row(tabs[sfx]["sector"][s]) for s in sector_labels}
         out[key] = {"name": name, "total": _bench_total(list(sec.values())), "sector": sec,
-                    "vintage": {y: _bench_row(tabs[sfx]["vintage"].get(y, [0] * 10)) for y in years}}
+                    "vintage": {y: _bench_row(tabs[sfx]["vintage"].get(y, [0] * 10)) for y in years},
+                    "date_exceptions": _bench_row(tabs[sfx]["vintage"].get(B.DX, [0] * 10))}
     return out
 
 

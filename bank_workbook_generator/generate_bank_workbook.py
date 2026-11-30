@@ -28,9 +28,18 @@ import threshold_analysis as TA          # noqa: E402
 from foia_xml_writer import write_foia_sheet          # noqa: E402
 from template_populator import build_template_copy   # noqa: E402
 from validation import benchmark_checks, build_checks  # noqa: E402
+import data_quality as DQ                            # noqa: E402
+import horizon as HZ                                 # noqa: E402
+import horizon_report as HR                          # noqa: E402
 
-VERSION = ("stage1-1.5 (configurable original loan balance threshold; preliminary industry-matched benchmark; "
-           "template corrections D-1/D-1c/D-1d in ChgOffs_byNAICs&ChgOffYr)")
+# Generator implementation version. stage1-1.6 = Steps 2 and 3 of the data-quality controls (classifier and sheet,
+# F3, F1/F2 loan age, F4 Date exceptions, F5 reconciliation); stage1-1.7 = Step 4 (benchmark window, not used by the
+# workbook); stage1-1.8 = Step 6 (the analysis horizon in the workbook). The methodology, layout, validation and data-quality
+# identifiers are versioned separately in config.py / data_quality.py.
+VERSION = ("stage1-1.8 (configurable original loan balance threshold; preliminary industry-matched benchmark; "
+           "template corrections D-1/D-1c/D-1d in ChgOffs_byNAICs&ChgOffYr; data-quality controls F1-F5; "
+           "analysis horizon: approval-date cohort for the lender and the benchmark, Analysis_Horizon sheet (Step 6))")
+WORKBOOK_LAYOUT = C.WORKBOOK_LAYOUT
 RESOLUTION = {
     "UNIQUE": "Unique - one lender under this BankName and BankState",
     "RESTRICTED_TO_FDIC_CERT": "Restricted to the selected FDIC certificate; other lenders with the same BankName and "
@@ -132,18 +141,31 @@ def safe_filename(text):
 
 
 # ---------------------------------------------------------------- generation
-def _event_years(rows):
-    years = set()
+def _event_years(rows, as_of):
+    """Years the hidden year grids must hold: disbursement, payoff and charge-off years of records dated on or before
+    the AsOfDate (F4). Records dated after it go to the Date exceptions rows / columns, are counted separately and
+    reconciled (F5) - they never decide the grid years. Returns (years, number of date-exception records)."""
+    years, exceptions = set(), 0
     for r in rows:
-        for field in (C.F_FIRST_DISBURSEMENT, "PaidInFullDate", "ChargeOffDate"):
+        fd = S.parse_date(r[C.F_FIRST_DISBURSEMENT])
+        if fd > as_of:
+            exceptions += 1
+            continue
+        years.add(fd.year)
+        for field in ("PaidInFullDate", "ChargeOffDate"):
             if r.get(field, "").strip():
-                years.add(S.parse_date(r[field]).year)
-    return years
+                d = S.parse_date(r[field])
+                if d > as_of:
+                    exceptions += 1
+                else:
+                    years.add(d.year)
+    return years, exceptions
 
 
-def benchmark_guards(tabs, sector_labels):
-    """Loan and defaulted counts behind each benchmark ratio, for the empty-group safeguard (template_populator)."""
-    years = range(C.BENCHMARK_FIRST_VINTAGE, C.TEMPLATE_HIDDEN_TAB_LAST_YEAR + 1)
+def benchmark_guards(tabs, sector_labels, last_year=C.TEMPLATE_HIDDEN_TAB_LAST_YEAR):
+    """Loan and defaulted counts behind each benchmark ratio, for the empty-group safeguard (template_populator).
+    Vintage rows run to the reporting year, plus the Date exceptions row (F4)."""
+    years = list(range(C.BENCHMARK_FIRST_VINTAGE, max(C.TEMPLATE_HIDDEN_TAB_LAST_YEAR, last_year) + 1)) + [B.DX]
     out = {}
     for (sfx, _), base in zip(B.GROUPS, ("X", "AJ", "AV", "BH", "BT")):
         vint, sec = tabs[sfx]["vintage"], tabs[sfx]["sector"]
@@ -155,8 +177,38 @@ def benchmark_guards(tabs, sector_labels):
     return out
 
 
+def data_quality_section(folder, as_of, selection, rows, log=print, horizon=None, selected_rows=None, rel=None):
+    """The analysis's data-quality section (data_quality.py), with the comparison to the previous available release -
+    the same content as the dashboard's Methodology & Reports panel (release, lender and horizon scopes)."""
+    sm = TA.status_map_from_template()
+    rel = rel or DQ.release_exceptions(folder, as_of, sm, progress=log)
+    earlier = sorted((d, f) for n, f in S.snapshots().items() if (d := _folder_date(n)) and d < as_of)
+    comparison = None
+    if earlier:
+        prev_date, prev_folder = earlier[-1]
+        comparison = DQ.compare_releases(prev_folder, DQ.release_exceptions(prev_folder, prev_date, sm, progress=log),
+                                         folder, rel, progress=log)
+    return DQ.section(rel, selection, rows, sm, comparison, horizon=horizon, selected_rows=selected_rows)
+
+
+HZ_SUFFIX = {"5y": "_HZ5y", "10y": "_HZ10y", "20y": "_HZ20y", "fy2000": "_HZFY2000"}
+
+
+def resolve_horizon(horizon, as_of, rel):
+    """The analysis horizon of this workbook, resolved with the dashboard's rules (horizon.resolve) against the release
+    AsOfDate. horizon = {"kind", "start", "end"} as selected, or None (Full history). An invalid selection stops
+    generation with its reason - it is never replaced by Full history."""
+    h = horizon or {}
+    earliest = rel.get("earliest_approval")
+    try:
+        return HZ.resolve(h.get("kind") or "full", as_of, h.get("start") or None, h.get("end") or None,
+                          earliest=date.fromisoformat(earliest) if earliest else None)
+    except HZ.HorizonError as e:
+        raise SystemExit(f"Not generated: {e}") from None
+
+
 def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=False, log=print, inputs="interactive",
-             threshold=None):
+             threshold=None, horizon=None):
     t0 = time.time()
     threshold = C.BENCHMARK_STANDARD_MIN if threshold is None else int(threshold)
     if threshold < 0:
@@ -168,21 +220,41 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
         f"LocationID {', '.join(selection['location_ids'])}) from the historical files...")
     ext = S.extract_bank(bank_name, bank_state, folder, cert=selection["cert"] or None,
                          location_ids=selection["location_ids"])
-    rows = ext["rows"]
-    if not rows:
+    rows_all = ext["rows"]
+    if not rows_all:
         raise SystemExit(f"No eligible loans for '{bank_name}, {bank_state}'.")
-    lists = S.build_lists(rows)
+    lists = S.build_lists(rows_all)
     as_of = S.snapshot_as_of(lists["as_of_values"], as_of_expected)
+    sm_t = TA.status_map_from_template()
+    log("Data-quality exceptions (classification and disclosure only)...")
+    rel = DQ.release_exceptions(folder, as_of, sm_t, progress=log)
+    # Step 6: the analysis horizon - one approval-date cohort for every sheet, check and benchmark comparison
+    horz = resolve_horizon(horizon, as_of, rel)
+    rows, h1 = HZ.select_disclosed(rows_all, horz)
+    if horz["filter"]:
+        log(f"Analysis horizon: {horz['description']} - {len(rows):,} of {len(rows_all):,} eligible loans"
+            + (f"; {h1['loans']} without a readable ApprovalDate excluded (H1)" if h1["loans"] else ""))
+        if not rows:
+            raise SystemExit(f"Not generated: no eligible loan of '{bank_name}, {bank_state}' was approved in the "
+                             f"selected period ({horz['start']} to {horz['end']}). An empty population has no figures "
+                             "(never 0%), so no workbook is produced; Full history is not substituted.")
+        lists = S.build_lists(rows)
     for name, *_ in lists["sectors"] + lists["subprograms"]:
         if name.startswith("="):
             raise SystemExit(f"A sector or subprogram name starts with '=' ({name!r}); it would be read as a formula.")
-    years = _event_years(rows)
+    years, date_exceptions = _event_years(rows, as_of)
     late = sorted(y for y in years if y > C.TEMPLATE_HIDDEN_TAB_LAST_YEAR)
     if late:
-        raise SystemExit(f"This release has disbursement, paid-in-full or charge-off years {late} after "
-                         f"{C.TEMPLATE_HIDDEN_TAB_LAST_YEAR}, the last year built into the template's hidden tabs "
-                         f"(ChgOffs, OrigAmt, CumPrepayments, Status_by_Vintage). Those tabs must be extended "
-                         f"before this period can be reported; nothing was generated.")
+        # governed stop: these are VALID dates (on or before the AsOfDate) in a reporting year the template's hidden
+        # year grids do not cover. Records dated after the AsOfDate never cause this: they are Date exceptions.
+        raise SystemExit(f"Reporting year(s) {late}: valid disbursement, paid-in-full or charge-off dates fall after "
+                         f"{C.TEMPLATE_HIDDEN_TAB_LAST_YEAR}, the last year of the template's hidden year grids "
+                         "(ChgOffs, OrigAmt, CumPrepayments, ChargeOffsByVintage, Status_by_Vintage). Extending those "
+                         "grids is not implemented yet; nothing was generated. (Records dated after the AsOfDate are "
+                         "placed in Date exceptions rows and columns and do not stop generation.)")
+    if date_exceptions:
+        log(f"  {date_exceptions} record date(s) after the AsOfDate: placed in Date exceptions rows / columns "
+            "(published dates kept; reconciled on the Validation sheet)")
     early = sorted(y for y in years if y < C.TEMPLATE_HIDDEN_TAB_FIRST_YEAR)
     excluded = ext["excluded"]
     na = lists["na"]
@@ -195,30 +267,49 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     suffix = {"UNIQUE": "", "RESTRICTED_TO_FDIC_CERT": f"_FDIC{selection['cert']}",
               "RESTRICTED_TO_LOCATION_IDS": "_LocID" + "-".join(selection["location_ids"])}[selection["status"]]
     tsfx = "" if default_t else f"_GT{threshold}"
-    out = output_dir / f"{safe_filename(bank_name)}_{bank_state}{suffix}_{as_of:%Y%m%d}{tsfx}.xlsx"
+    hsfx = "" if not horz["filter"] else HZ_SUFFIX.get(horz["kind"]) or \
+        f"_HZ{horz['start'].replace('-', '')}-{horz['end'].replace('-', '')}"
+    out = output_dir / f"{safe_filename(bank_name)}_{bank_state}{suffix}_{as_of:%Y%m%d}{tsfx}{hsfx}.xlsx"
     if out.exists() and not overwrite:
         raise SystemExit(f"{out} already exists. Move it, or re-run with --overwrite to replace it.")
 
+    dq_section = data_quality_section(folder, as_of, selection, rows_all, log, horizon=horz, selected_rows=rows, rel=rel)
     log("Industry-matched SBA benchmark (PRELIMINARY)...")
-    bdata = B.aggregate(folder, progress=log, threshold=threshold)
+    bdata = B.aggregate(folder, progress=log, threshold=threshold, window=HZ.ordinal_window(horz))
     S.snapshot_as_of(bdata["as_of_values"], as_of)          # every benchmark loan carries the selected AsOfDate
     sector_labels = [s[0] for s in lists["sectors"]] + ([C.NA_SECTOR] if na else [])
-    tabs = B.tables(bdata, sector_labels)
+    tabs = B.tables(bdata, sector_labels, as_of.year)
     btot = B.totals(bdata)
+    disc = HR.disclosure(horz, rows_all, rows, h1, bdata, len(sector_labels), as_of,
+                         DQ.undisbursed_in_window(rel, selection, horz))
+    all_orig = sum(float((r.get("GrossApproval") or "0").strip() or 0) for r in rows_all)
     q = (as_of.month - 1) // 3 + 1
+
+    def notes(flags):
+        base = B.notes_rows(bdata, as_of, folder, sector_labels, flags, tabs)
+        return base[:2] + HR.notes_rows(horz, disc) + base[2:]
+
+    def extra(wb, ps, sm):
+        name = TA.write_sheet(wb, ps, sm, rows, as_of, threshold, sector_labels, horizon=horz)
+        DQ.write_sheet(wb, dq_section)
+        if horz["filter"]:
+            HR.write_sheet(wb, horz, disc, len(rows_all), all_orig, rows, btot, ps)
+        return name
     bench = {
-        "period_label": f"FY{C.BENCHMARK_FIRST_FY} - Q{q} {as_of.year} Originations & Performance "
+        "period_label": HR.bench_period_label(horz, as_of) if horz["filter"] else
+                        f"FY{C.BENCHMARK_FIRST_FY} - Q{q} {as_of.year} Originations & Performance "
                         f"(as of {as_of.month}/{as_of.year})",
+        **({"bank_period_label": HR.bank_period_label(horz, as_of)} if horz["filter"] else {}),
         "banner": "PRELIMINARY industry-matched SBA 7(a) benchmark: vintage rows and row 6 = SBA loans in this lender's "
                   "industries; sector rows = all SBA loans in each industry. Subject to FalconBridge's methodology "
                   "confirmation - see Benchmark_Notes.",
         "totals": btot,
         "write_sheets": lambda wb: B.write_sheets(wb, tabs, as_of, f"{bank_name}, {bank_state}"),
-        "notes": lambda flags: B.notes_rows(bdata, as_of, folder, sector_labels, flags, tabs),
+        "notes": notes,
         "group_titles": {"AJ": f"All SBA 7(a) - Standard (Bal > {B.threshold_label(threshold)})",
                          "AV": f"All SBA 7(a)  - Small (Bal <= {B.threshold_label(threshold)})"},
-        "guards": benchmark_guards(tabs, sector_labels),
-        "extra_sheets": lambda wb, ps, sm: TA.write_sheet(wb, ps, sm, rows, as_of, threshold, sector_labels),
+        "guards": benchmark_guards(tabs, sector_labels, as_of.year),
+        "extra_sheets": extra,
     }
     log(f"  benchmark population {btot[0]:,} loans; lender's industries {len(sector_labels)}")
 
@@ -228,7 +319,12 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     info = [
         ("Generated (local time)", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         ("Generator version", VERSION),
+        ("Workbook layout", WORKBOOK_LAYOUT),
+        ("Financial methodology", C.FINANCIAL_METHODOLOGY),
+        ("Validation methodology", C.VALIDATION_METHODOLOGY),
+        ("Data quality classification", DQ.DQ_VERSION),
         ("Reporting period: SBA FOIA AsOfDate", as_of.strftime("%m/%d/%Y")),
+        *HR.info_rows(horz, disc, len(rows_all), len(rows)),
         ("FOIA release folder", str(Path(folder).resolve())),
         ("Note on dates", "The SBA FOIA AsOfDate is independent of any FFIEC Call Report date; the two are not assumed equal."),
         ("Selection entered by analyst", inputs),
@@ -266,15 +362,17 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
         ("Benchmark (PerformanceSummary X:CE): status", "PRELIMINARY industry-matched SBA 7(a) benchmark, "
          "FalconBridge's SBA Orig_v2 method; subject to FalconBridge's methodology confirmation. See Benchmark_Notes."),
         ("Benchmark: source", f"Public SBA 7(a) FOIA, AsOfDate {as_of:%m/%d/%Y} (same release folder), ApprovalFiscalYear "
-         f">= {C.BENCHMARK_FIRST_FY}, LoanStatus not CANCLD, FirstDisbursementDate present; files read as published "
-         "(FalconBridge's source-import errors are not reproduced)"),
+         f">= {C.BENCHMARK_FIRST_FY}, LoanStatus not CANCLD, FirstDisbursementDate present"
+         + (f", ApprovalDate {horz['start']} to {horz['end']} (analysis horizon)" if horz["filter"] else "")
+         + "; files read as published (FalconBridge's source-import errors are not reproduced)"),
         ("Benchmark: population (loans / original GrossApproval)", f"{btot[0]:,} / ${btot[1]:,.0f}"),
         ("Benchmark: lender's industries used for vintage rows and row 6", len(sector_labels)),
         ("Original loan balance threshold", f"${threshold:,}" + (" (default)" if default_t else
          f" (selected; default ${C.BENCHMARK_STANDARD_MIN:,})") + ": Standard / above = GrossApproval rounded to whole "
          "dollars greater than the threshold; Small / at or below = the rest. Same rule for the bank and the benchmark."),
-        ("Threshold_Analysis sheet", "The bank's loans above / at or below the threshold (full history and FY2000 "
-         "onward), with the PerformanceSummary K:W definitions and its own PASS/FAIL checks."),
+        ("Threshold_Analysis sheet", "The bank's loans above / at or below the threshold ("
+         + ("the selected period and its FY2000-onward part" if horz["filter"] else "full history and FY2000 onward")
+         + "), with the PerformanceSummary K:W definitions and its own PASS/FAIL checks."),
         ("Benchmark: data sheets", "Hidden Combined_Vintage[_Standard|_Small|_Non-CRE|_CRE] and Combined_Sector[...] "
          "(layout of Orig_v2); PerformanceSummary X:CE keeps the template formulas, re-pointed from the external "
          "workbook to these sheets"),
@@ -290,7 +388,10 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
         ("Removed FinWise-specific content", "Securitization block, FinWise's benchmark values (replaced by this "
                                              "release's benchmark), Sheet1 loan tape, "
                                              "ChargeOffsByVintage_Sec, Lookup O:P, external links, FinWise footnotes"),
-        ("Validation", "See the Validation sheet: each key cell against a recomputation from the FOIA rows."),
+        ("Validation", "See the Validation sheet: each key cell against a recomputation from the FOIA rows. Every check "
+                       "is PASS or FAIL; a calculation error or a missing value is a FAIL, and PASS + FAIL = checks."),
+        ("Data_Quality_Exceptions sheet", f"{DQ.DQ_VERSION}: date and classification exceptions of this release and "
+         "lender, with published values and source line numbers. Disclosure only: no record is corrected or removed."),
         ("Template", str(C.TEMPLATE_PATH.name)),
         ("Template SHA-256", S.sha256(C.TEMPLATE_PATH)),
     ]
@@ -302,14 +403,16 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     log("Preparing template copy (phase 1)...")
     phase = build_template_copy(out, lists, as_of, info, len(rows), log=log,
                                 validation_checks=lambda ps, sm: build_checks(rows, as_of, ps, sm)
-                                + benchmark_checks(ps, tabs, btot), bench=bench)
+                                + benchmark_checks(ps, tabs, btot)
+                                + HR.checks(horz, disc, len(rows), len(rows_all), ps, len(sector_labels)), bench=bench)
     log("Writing FOIA rows (phase 2)...")
     stats = write_foia_sheet(out, rows, phase["helper_formulas"], as_of, log=log)
     if any(stats.values()):
         log(f"  notes: {stats}")
     log(f"Done in {time.time() - t0:.0f}s -> {out}")
     log("Open the file in Microsoft Excel; Excel calculates the Performance Summary and the Validation sheet on opening.")
-    return out, {"extract": ext, "lists": lists, "phase": phase, "stats": stats, "as_of": as_of}
+    return out, {"extract": ext, "lists": lists, "phase": phase, "stats": stats, "as_of": as_of, "horizon": horz,
+                 "rows": len(rows), "horizon_disclosure": disc}
 
 
 def main():
@@ -324,6 +427,10 @@ def main():
     ap.add_argument("--overwrite", action="store_true", help="replace an existing workbook of the same name")
     ap.add_argument("--threshold", type=int, help=f"original loan balance threshold in whole dollars (default "
                                                    f"{C.BENCHMARK_STANDARD_MIN})")
+    ap.add_argument("--horizon", choices=HZ.KINDS, default="full",
+                    help="analysis horizon (ApprovalDate cohort): full (default), 5y, 10y, 20y, fy2000 or custom")
+    ap.add_argument("--horizon-start", help="custom horizon: first approval date, YYYY-MM-DD (inclusive)")
+    ap.add_argument("--horizon-end", help="custom horizon: last approval date, YYYY-MM-DD (inclusive)")
     a = ap.parse_args()
 
     expected = date.fromisoformat(a.as_of) if a.as_of else None
@@ -346,10 +453,12 @@ def main():
             inputs = "; ".join(f"{k}={v}" for k, v in (
                 ("as-of", a.as_of), ("foia-dir", a.foia_dir), ("fdic-cert", a.fdic_cert), ("bank-name", a.bank_name),
                 ("bank-state", a.bank_state), ("location-id", ",".join(a.location_id or [])),
-                ("threshold", a.threshold)) if v)
+                ("threshold", a.threshold), ("horizon", a.horizon if a.horizon != "full" else None),
+                ("horizon-start", a.horizon_start), ("horizon-end", a.horizon_end)) if v)
         else:
             sel, inputs = choose_bank_interactively(directory), "interactive"
-        generate(sel, folder, expected, a.output_dir, a.overwrite, inputs=inputs, threshold=a.threshold)
+        generate(sel, folder, expected, a.output_dir, a.overwrite, inputs=inputs, threshold=a.threshold,
+                 horizon={"kind": a.horizon, "start": a.horizon_start, "end": a.horizon_end})
     except (S.SourceError, S.LenderSelectionError) as e:
         raise SystemExit(f"\nNOT GENERATED.\n{e}")
 

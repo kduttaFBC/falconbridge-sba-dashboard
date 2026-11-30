@@ -202,11 +202,13 @@ def test_generated_workbook_carries_the_corrections_and_the_record(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     wb = load_workbook(next(tmp_path.glob("Shoreham_Bank_RI_*.xlsx")), read_only=True)
     ws = wb[SH]
+    import date_controls as DC
     for cell, (_, replacement) in APPROVED.items():
-        assert ws[cell].value == replacement, cell
+        # F4 (Step 3): the D-1c totals sum by vintage year, so they also carry the disbursed-on-or-before criterion
+        assert ws[cell].value in (replacement, DC.add_criteria(replacement)[0]), cell
     assert FA.misaligned_cells(FA.cells_of(ws)) == []
     info = {r[0]: r[1] for r in wb["Generation_Info"].iter_rows(min_row=3, values_only=True) if r[0]}
-    assert info["Generator version"].startswith("stage1-1.5")
+    assert info["Generator version"].startswith("stage1-1.8")
     for cell, (original, replacement) in APPROVED.items():
         key = next(k for k in info if k.endswith(f"!{cell}") and k.startswith("Template correction"))
         assert shown(original) in info[key] and replacement in info[key]

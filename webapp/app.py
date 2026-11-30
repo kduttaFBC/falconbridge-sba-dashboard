@@ -30,6 +30,8 @@ from . import analysis as AN
 from intelligence import cleanroom_foia as CR
 
 from . import claims_assessment as CA
+from . import compare as CMP
+from . import memguard as MG
 from . import evidence_sections as ES
 from . import generator_bridge as GB
 from . import lending_activity as LA
@@ -116,11 +118,49 @@ def valid_period(period):
     return period
 
 
+def generation_ready(period):
+    """The release's data-quality cache must exist before a generation starts (its one-off build is the web process's
+    largest memory peak; the worker would otherwise build it too)."""
+    return MG.limit_mib() <= 0 or (GB.GC.CACHE_DIR / f"data_quality_{Path(GB.periods()[period]).name}.json").exists()
+
+
+def generation_guard(period, sel, h):
+    """Memory guard (webapp/memguard.py) for the SELECTED population: the Full-history count first (no data loaded);
+    only when that does not fit and a window is selected, the loans approved in the window are counted exactly."""
+    if not generation_ready(period):
+        return {"ok": False, "not_ready": True}
+
+    def rows_in_window():
+        ext, _ = AN.bank_data(period, sel)
+        return len(GB.HZ.select_disclosed(ext["rows"], h)[0])
+    return MG.assess(sel, h, rows_in_window)
+
+
+def _job_guard(job, log):
+    """The guard again when the job starts, with the window recorded in the job (never resolved again)."""
+    p = job["params"]
+    hz = p.get("horizon") or {"kind": "full"}
+    h = ({"filter": True, "start": hz["resolved"]["start"], "end": hz["resolved"]["end"]}
+         if hz.get("kind", "full") != "full" else {"filter": False})
+    try:
+        sel = GB.resolve(p["period"], p["bank_name"], p["bank_state"], p.get("cert") or None, p.get("location_ids") or None)
+    except GB.SelectionError:
+        return                                   # the worker reports the identity problem itself
+    r = generation_guard(p["period"], sel, h)
+    if not r["ok"]:
+        raise SystemExit(MG.not_ready(p["period"]) if r.get("not_ready") else
+                         MG.refusal(r, f"{sel['bank_name']}, {sel['bank_state']}"))
+    if r["limit_mib"] > 0:
+        log(f"Memory check: {r['loans']:,} loans ({r['population']}), estimated {r['estimate_mib']:,} MiB; "
+            f"available {r['available_mib']:,} MiB of {r['limit_mib']:,} MiB")
+
+
 def runner(job, job_dir, log):
     """Generate in a separate process (webapp.worker) with a time limit. The web process only streams the worker's log
     and reads its result, so a slow or stuck generation cannot hold the web process; on timeout the worker's whole
     process group is stopped and the job fails with an explicit message."""
     job_dir = Path(job_dir)
+    _job_guard(job, log)                                      # rc1 memory guard, before the worker process exists
     for name in ("result.json", "error.txt"):
         (job_dir / name).unlink(missing_ok=True)
     env = dict(os.environ, FBX_APP_DATA=str(settings.APP_DATA_DIR), PYTHONUNBUFFERED="1")
@@ -240,7 +280,8 @@ def confirm(request: Request, period: str, name: str, state: str, cert: str = ""
 
 @app.post("/jobs")
 def create_job(request: Request, token: str = Form(""), period: str = Form(...), name: str = Form(...),
-               state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]), threshold: str = Form("")):
+               state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]), threshold: str = Form(""),
+               horizon: str = Form(""), hstart: str = Form(""), hend: str = Form(""), hpin: str = Form("")):
     user = current_user(request)
     check_form(request, token)
     valid_period(period)
@@ -251,15 +292,38 @@ def create_job(request: Request, token: str = Form(""), period: str = Form(...),
         sel = GB.resolve(period, name, state, cert or None, loc or None)
     except GB.SelectionError as e:
         raise HTTPException(400, f"Lender identity is ambiguous: {e}")
-    job = submit_job(user, period, sel, cert, loc, t)
+    try:                                         # Step 6: an invalid horizon is refused, never replaced by Full history
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}")
+    r = generation_guard(period, sel, h)          # rc1 memory guard: refused before any generation starts
+    if not r["ok"]:
+        audit(user, "generation_refused_memory", period=period, bank_name=sel["bank_name"], **{
+            k: r.get(k) for k in ("not_ready", "loans", "estimate_mib", "web_mib", "available_mib", "limit_mib")})
+        raise HTTPException(409, MG.not_ready(period) if r.get("not_ready") else
+                            MG.refusal(r, f"{sel['bank_name']}, {sel['bank_state']}"))
+    job = submit_job(user, period, sel, cert, loc, t, h)
     return RedirectResponse(f"/jobs/{job['id']}", status_code=303)
 
 
-def submit_job(user, period, sel, cert, loc, threshold):
+def job_horizon(h):
+    """The horizon recorded with a job: the selection the generator resolves again, plus the window the server
+    resolved now; the worker refuses to deliver a workbook whose horizon differs from either."""
+    if not h or not h["filter"]:
+        return {"kind": "full"}
+    return {"kind": h["kind"], "start": h["start"] if h["kind"] == "custom" else None,
+            "end": h["end"] if h["kind"] == "custom" else None, "label": h["label"],
+            "resolved": {"start": h["start"], "end": h["end"], "as_of": h["as_of"]}}
+
+
+def submit_job(user, period, sel, cert, loc, threshold, h=None):
+    hz = job_horizon(h)
     job = jobs.submit(user, {"period": period, "bank_name": sel["bank_name"], "bank_state": sel["bank_state"],
-                             "cert": cert or None, "location_ids": loc or None, "threshold": threshold})
+                             "cert": cert or None, "location_ids": loc or None, "threshold": threshold,
+                             "horizon": hz})
     audit(user, "submit", job=job["id"], period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
-          cert=cert or None, threshold=threshold)
+          cert=cert or None, threshold=threshold, horizon=hz["kind"], hstart=(hz.get("resolved") or {}).get("start"),
+          hend=(hz.get("resolved") or {}).get("end"))
     return job
 
 
@@ -267,14 +331,40 @@ def submit_job(user, period, sel, cert, loc, threshold):
 VIEWS = ("total", "above", "below", "both")
 
 
-def _criteria_query(period, name, state, cert, loc, threshold):
-    return urlencode([("period", period), ("name", name), ("state", state), ("cert", cert or "")]
-                     + [("loc", x) for x in loc or []] + [("threshold", str(threshold))])
+def _criteria_query(period, name, state, cert, loc, threshold, h=None):
+    """Query string of one analysis. A date-filtered horizon travels with it (Step 7): a custom window by its dates, a
+    relative one by its kind PLUS the window it resolved to (hpin), so a link can never silently move the window."""
+    q = [("period", period), ("name", name), ("state", state), ("cert", cert or "")] + [("loc", x) for x in loc or []] \
+        + [("threshold", str(threshold))]
+    if h and h.get("filter"):
+        q.append(("horizon", h["kind"]))
+        if h["kind"] == "custom":
+            q += [("hstart", h["start"]), ("hend", h["end"])]
+        else:
+            q.append(("hpin", f"{h['start']}..{h['end']}"))
+    return urlencode(q)
+
+
+def resolve_pinned(period, horizon, hstart, hend, hpin=""):
+    """The resolved horizon; with hpin (the window a saved analysis or the page on screen resolved to) the resolution
+    must give exactly those dates, otherwise HorizonError - the window is never moved silently."""
+    h = AN.horizon(period, horizon or "full", hstart or None, hend or None)
+    if hpin:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}", hpin) or not h["filter"]:
+            raise GB.HZ.HorizonError("the pinned approval window is not valid")
+        if f"{h['start']}..{h['end']}" != hpin:
+            a, b = hpin.split("..")
+            raise GB.HZ.HorizonError(
+                f"this analysis covered loans approved {a} to {b}, but '{h['label']}' now resolves to {h['start']} to "
+                f"{h['end']} for this release. It is not shown with a different window; choose the analysis horizon "
+                f"again, or open the saved analysis to see its figures as saved")
+    return h
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, period: str, name: str, state: str, cert: str = "",
-              loc: list[str] = Query(default=[]), threshold: str = "", view: str = "both", tab: str = "overview"):
+              loc: list[str] = Query(default=[]), threshold: str = "", view: str = "both", tab: str = "overview",
+              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
@@ -285,19 +375,167 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
                                                          "cert": cert, "threshold": threshold}), status_code=303)
     if terr:
         t = GB.GC.BENCHMARK_STANDARD_MIN
-    payload = AN.compute(period, sel, t)
+    form = {"period": period, "name": name, "state": state, "cert": cert, "loc": loc, "threshold": f"{t:,}",
+            "horizon": horizon or "full", "hstart": hstart, "hend": hend}
+    # Step 5: the analysis horizon. An invalid selection is rejected with its reason and no figures; it never falls
+    # back to Full history (6A). Step 7: a pinned window (hpin) must resolve to exactly the same dates.
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        herr = None
+    except GB.HZ.HorizonError as e:
+        h, herr = None, str(e)
+    if h and h["filter"] and h["kind"] != "custom":
+        form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
+    payload = AN.compute(period, sel, t, h) if h else AN.criteria_only(period, sel, t, herr)
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
-          cert=sel["cert"], threshold=t)
+          cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
+          hend=(h or {}).get("end"), horizon_error=herr)
     return page(request, "dashboard.html", payload=payload, data=json.dumps(payload, default=str),
                 view=view if view in VIEWS else "both", tab=tab, threshold_error=terr, saved=None,
-                form={"period": period, "name": name, "state": state, "cert": cert, "loc": loc,
-                      "threshold": f"{t:,}"}, query=_criteria_query(period, name, state, cert, loc, t))
+                horizon_error=herr, horizon_kinds=[(k, GB.HZ.LABELS[k]) for k in GB.HZ.KINDS],
+                form=form, query=_criteria_query(period, name, state, cert, loc, t, h))
+
+
+CHIPS = ((150000, "$150K"), (350000, "$350K"), (500000, "$500K"), (1000000, "$1M"), (1250000, "$1.25M"))
+
+
+def _compare_page(request, *, period, periods, t, terr, columns, problems, too_many, keys, tab, h, mode,
+                  saved_items=None, compat=None, horizon_error=None, form_h=None):
+    any_pre = any(c["pre"] for c in columns)
+    partial_year = next((c["_partial_year"] for c in columns if c.get("_partial_year")), None)
+    recent_from = next((c["_recent_from"] for c in columns if c.get("_recent_from")), None)
+    return page(request, "compare.html", periods=periods, period=period, threshold=f"{t:,}", t=t, threshold_error=terr,
+                columns=columns, problems=problems, too_many=too_many, max_lenders=CMP.MAX_LENDERS,
+                bench_groups=CMP.BENCH_GROUPS, bench_measures=CMP.BENCH_MEASURES, small_sample=CMP.SMALL_SAMPLE,
+                primary=CMP.PRIMARY, tab=tab if tab in ("lenders", "benchmark", "trends") else "lenders",
+                measures=CMP.MEASURES, diff_keys=CMP.DIFF_KEYS, any_pre=any_pre, severity_note=AN.IN.SEVERITY_NOTE,
+                keys=keys, partial_year=partial_year, W=CMP.scope(h), mode=mode, saved_items=saved_items or [],
+                compat=compat, horizon_error=horizon_error, form_h=form_h or {"horizon": "full"},
+                horizon_kinds=[(k, GB.HZ.LABELS[k]) for k in GB.HZ.KINDS],
+                chart_data=json.dumps({"lenders": [{"name": c["name"], "state": c["state"], "cert": c["cert"],
+                                                    "color": c["color"], **c["series"]} for c in columns],
+                                       "partial_year": partial_year, "recent_from": recent_from,
+                                       "small_sample": CMP.SMALL_SAMPLE}),
+                chips=CHIPS)
+
+
+@app.get("/compare", response_class=HTMLResponse)
+def compare(request: Request, period: str = "", threshold: str = "", l: list[str] = Query(default=[]),
+            tab: str = "lenders", horizon: str = "", hstart: str = "", hend: str = "", hpin: str = ""):
+    """Several lenders side by side: each column is that lender's own dashboard payload (AN.compute, same cache), with
+    its own industry-matched SBA benchmark. Nothing is aggregated across lenders. Step 7: one analysis horizon,
+    resolved once for the release, applies to every column (an invalid one shows no figures, never Full history)."""
+    user = current_user(request)
+    periods = list(GB.periods())
+    period = period if period in periods else periods[-1]
+    t, terr = AN.parse_threshold(threshold)
+    if terr:
+        t = GB.GC.BENCHMARK_STANDARD_MIN
+    form_h = {"horizon": horizon or "full", "hstart": hstart, "hend": hend}
+    try:
+        h, herr = resolve_pinned(period, horizon, hstart, hend, hpin), None
+    except GB.HZ.HorizonError as e:
+        h, herr = None, str(e)
+    wanted, seen = [], set()
+    for x in l:
+        p = CMP.parse_lender(x)
+        if p and (p["state"], p["cert"], p["name"]) not in seen:
+            seen.add((p["state"], p["cert"], p["name"]))
+            wanted.append(p)
+    too_many = len(wanted) > CMP.MAX_LENDERS
+    wanted = wanted[:CMP.MAX_LENDERS]
+    columns, problems = [], []
+    extra = [("horizon", h["kind"])] + ([("hstart", h["start"]), ("hend", h["end"])] if h["kind"] == "custom" else
+                                        [("hpin", f"{h['start']}..{h['end']}")]) if h and h["filter"] else []
+    for p in wanted if h else []:
+        key = CMP.lender_key(p["state"], p["cert"], p["name"])
+        try:
+            sel = GB.resolve(period, p["name"], p["state"], p["cert"] or None, None)
+        except GB.SelectionError as e:
+            entry = GB.entry(period, p["name"], p["state"])
+            certs = [c for c in (entry or {}).get("certs", []) if c and c != p["cert"]]
+            problems.append({"name": p["name"], "state": p["state"], "key": key, "error": str(e),
+                             "choices": [(c, CMP.lender_key(p["state"], c, p["name"])) for c in certs]})
+            continue
+        except Exception as e:                    # unknown bank / unusable release: report it, keep other lenders
+            problems.append({"name": p["name"], "state": p["state"], "key": key, "error": str(e), "choices": []})
+            continue
+        payload = AN.compute(period, sel, t, h)
+        if payload.get("empty"):                  # no loans in the window: no column (never a column of zeros)
+            problems.append({"name": p["name"], "state": p["state"], "key": key, "choices": [],
+                             "error": f"no eligible loan was approved in the selected period ({h['start']} to {h['end']})"})
+            continue
+        col = CMP.column(payload, period, p["cert"], t, extra)
+        col.update(color=CMP.COLORS[len(columns)], _partial_year=payload.get("partial_year"),
+                   _recent_from=(payload.get("seasoning") or {}).get("recent_from"))
+        columns.append(col)
+    if columns:
+        audit(user, "compare", period=period, threshold=t, horizon=h["kind"], hstart=h["start"] if h["filter"] else None,
+              hend=h["end"] if h["filter"] else None, lenders=[(c["name"], c["state"], c["cert"]) for c in columns])
+    keys = [CMP.lender_key(p["state"], p["cert"], p["name"]) for p in wanted]
+    return _compare_page(request, period=period, periods=periods, t=t, terr=terr, columns=columns, problems=problems,
+                         too_many=too_many, keys=keys, tab=tab, h=h, mode="live", horizon_error=herr, form_h=form_h)
+
+
+@app.get("/compare/saved", response_class=HTMLResponse)
+def compare_saved(request: Request, a: list[str] = Query(default=[]), tab: str = "lenders"):
+    """Saved analyses side by side, from their FROZEN figures. They are shown together only when their analytical
+    bases are identical (release and source files, reporting date, approval window, threshold, calculation versions);
+    otherwise every difference is listed with its reason and no figures are shown. Nothing is recalculated or
+    normalised; the saved records are only read."""
+    user = current_user(request)
+    ids = list(dict.fromkeys(x for x in a if x))
+    if len(ids) < 2:
+        raise HTTPException(400, "Select two or more saved analyses to compare.")
+    if len(ids) > CMP.MAX_LENDERS:
+        raise HTTPException(400, f"Up to {CMP.MAX_LENDERS} saved analyses can be compared at once.")
+    items = []
+    for i in ids:
+        x = SV.load(i)
+        if x is None:
+            raise HTTPException(404, "Saved analysis not found.")
+        if x["owner"] != user:
+            raise HTTPException(403, "This analysis belongs to another user.")
+        bad = SV.integrity(x, jobs.load(x["job_id"]))
+        if bad:
+            raise HTTPException(409, "A selected saved analysis cannot be used: " + "; ".join(bad) + ".")
+        c = x["criteria"]
+        items.append({"id": x["id"], "a": x, "basis": SV.basis_of(x), "created": x["created"],
+                      "title": f"{c['bank_name']}, {c['bank_state']} (saved {x['created'].replace('T', ' ')[:16]})"})
+    compat = CMP.compatibility(items)
+    b0 = items[0]["basis"]
+    columns, problems = [], []
+    if compat["ok"]:
+        for it in items:
+            x = it["a"]
+            try:
+                col = CMP.column(x["payload"], x["criteria"]["period"], x["criteria"]["cert"], x["criteria"]["threshold"],
+                                 dashboard=f"/analyses/{x['id']}")
+            except (KeyError, TypeError):
+                problems.append({"name": x["criteria"]["bank_name"], "state": x["criteria"]["bank_state"], "key": "",
+                                 "choices": [], "error": "this saved analysis was saved by an earlier dashboard version "
+                                                         "and lacks figures the comparison needs; it is not changed"})
+                continue
+            col.update(color=CMP.COLORS[len(columns)], _partial_year=x["payload"].get("partial_year"),
+                       _recent_from=(x["payload"].get("seasoning") or {}).get("recent_from"), saved=it["title"])
+            columns.append(col)
+    audit(user, "compare_saved", analyses=ids, compatible=compat["ok"], reasons=compat["reasons"])
+    periods = list(GB.periods())
+    h = b0["horizon"] if compat["ok"] else None
+    return _compare_page(request, period=b0["release"]["period"] or "", periods=periods,
+                         t=b0["threshold"] if isinstance(b0["threshold"], int) else 0, terr=None, columns=columns,
+                         problems=problems, too_many=False, keys=[], tab=tab, h=h, mode="saved",
+                         saved_items=items, compat=compat)
 
 
 @app.post("/analyses")
 def save_analysis(request: Request, token: str = Form(""), period: str = Form(...), name: str = Form(...),
                   state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]),
-                  threshold: str = Form(""), view: str = Form("both")):
+                  threshold: str = Form(""), view: str = Form("both"), horizon: str = Form(""),
+                  hstart: str = Form(""), hend: str = Form(""), hpin: str = Form("")):
+    """Step 7: saves the analysis under its analysis horizon (Full history when none is selected). The horizon is
+    resolved on the server, must match the window shown when one is pinned, and is recorded both as selected and as
+    resolved. An invalid or empty selection saves nothing (never Full history instead)."""
     user = current_user(request)
     check_form(request, token)
     valid_period(period)
@@ -308,11 +546,21 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
         sel = GB.resolve(period, name, state, cert or None, loc or None)
     except GB.SelectionError as e:
         raise HTTPException(400, f"Lender identity is ambiguous: {e}")
-    payload = AN.compute(period, sel, t)
-    job = submit_job(user, period, sel, cert, loc, t)
-    a = SV.save(user, payload, job["id"], view if view in VIEWS else "both")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}. Nothing was saved.")
+    payload = AN.compute(period, sel, t, h)
+    if payload.get("empty"):
+        raise HTTPException(400, f"Not saved: no eligible loan of {sel['bank_name']} was approved in the selected "
+                                 f"period ({h['start']} to {h['end']}). Nothing was saved and no workbook was generated.")
+    job = submit_job(user, period, sel, cert, loc, t, h)
+    selection = {"kind": h["kind"], "start": hstart or None, "end": hend or None} if h["kind"] == "custom" \
+        else {"kind": h["kind"]}
+    a = SV.save(user, payload, job["id"], view if view in VIEWS else "both", selection)
     audit(user, "save_analysis", analysis=a["id"], job=job["id"], period=period, bank_name=sel["bank_name"],
-          bank_state=sel["bank_state"], cert=sel["cert"], threshold=t)
+          bank_state=sel["bank_state"], cert=sel["cert"], threshold=t, horizon=h["kind"],
+          hstart=h["start"] if h["filter"] else None, hend=h["end"] if h["filter"] else None)
     return RedirectResponse(f"/analyses/{a['id']}", status_code=303)
 
 
@@ -327,25 +575,35 @@ def analyses(request: Request):
 
 @app.get("/analyses/{analysis_id}", response_class=HTMLResponse)
 def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str = "overview"):
+    """Reopens the frozen figures exactly as saved - never recalculated, whatever the current release or version.
+    Step 7: the recorded basis is checked against the saved figures and the workbook job; a mismatch is refused.
+    Version identifiers that changed since saving are shown; an analysis saved before Step 7 opens as Full history."""
     user = current_user(request)
     a = SV.load(analysis_id)
     if a is None:
         raise HTTPException(404, "Saved analysis not found.")
     if a["owner"] != user:
         raise HTTPException(403, "This analysis belongs to another user.")
-    c = a["criteria"]
+    job = jobs.load(a["job_id"])
+    problems = SV.integrity(a, job)
+    if problems:
+        audit(user, "open_analysis_refused", analysis=a["id"], problems=problems)
+        raise HTTPException(409, "This saved analysis cannot be opened: " + "; ".join(problems) + ". The record has not "
+                                 "been changed.")
+    c, b = a["criteria"], SV.basis_of(a)
     if "insights" not in a["payload"]:                # saved before the summary existed: derive from frozen figures
         a["payload"]["insights"] = AN.IN.build(a["payload"])
+    loc = c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else []
+    hz = b["horizon"]
     audit(user, "open_analysis", analysis=a["id"])
     return page(request, "dashboard.html", payload=a["payload"], data=json.dumps(a["payload"], default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
-                saved={"id": a["id"], "created": a["created"], "job": jobs.load(a["job_id"])},
+                saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),
+                       "version_changes": SV.version_changes(b, AN.current_versions())},
                 form={"period": c["period"], "name": c["bank_name"], "state": c["bank_state"], "cert": c["cert"] or "",
-                      "loc": c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else [],
-                      "threshold": f"{c['threshold']:,}"},
-                query=_criteria_query(c["period"], c["bank_name"], c["bank_state"], c["cert"],
-                                      c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else [],
-                                      c["threshold"]))
+                      "loc": loc, "threshold": f"{c['threshold']:,}"},
+                query=_criteria_query(c["period"], c["bank_name"], c["bank_state"], c["cert"], loc, c["threshold"],
+                                      hz if hz["filter"] else None))
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -365,6 +623,21 @@ def owned_analysis(request, analysis_id):
     return user, a
 
 
+def insight_analysis(request, analysis_id):
+    """The Executive summary, Analyst evidence, Claims assessment and Benchmark Intelligence views describe a
+    Full-history analysis (their wording, evidence pack and clean-room validation assume every approval year). An
+    analysis saved under a date-filtered horizon is refused there with the reason, rather than shown with wording that
+    misdescribes its period (H-4, open). Its dashboard, workbook and comparison are available."""
+    user, a = owned_analysis(request, analysis_id)
+    h = SV.basis_of(a)["horizon"]
+    if h["filter"]:
+        raise HTTPException(409, f"This view is not yet available for an analysis saved with an analysis horizon "
+                                 f"({h['label']}: loans approved {h['start']} to {h['end']}). Its wording and evidence "
+                                 f"checks are written for Full history and would misdescribe the selected period. Open "
+                                 f"the saved analysis dashboard (/analyses/{a['id']}) or its Excel workbook instead.")
+    return user, a
+
+
 def _validations(analysis_id):
     """Stored clean-room validation records of one analysis (integrity-checked; an altered file is refused)."""
     try:
@@ -377,12 +650,12 @@ def _switcher(user, current):
     return [{"id": x["id"], "label": f"{x['criteria']['bank_name']}, {x['criteria']['bank_state']} - "
              f"{x['criteria']['as_of']} - ${x['criteria']['threshold']:,} - saved {x['created'].replace('T', ' ')[:16]}",
              "current": x["id"] == current}
-            for x in SV.listing(user)]
+            for x in SV.listing(user) if not x["basis"]["horizon"]["filter"]]       # Full-history analyses only
 
 
 @app.get("/analyses/{analysis_id}/executive", response_class=HTMLResponse)
 def executive_view(request: Request, analysis_id: str, mode: str = ""):
-    user, a = owned_analysis(request, analysis_id)
+    user, a = insight_analysis(request, analysis_id)
     model = PR.build(a, validations=_validations(a["id"]))
     audit(user, "executive_view", analysis=a["id"], mode=mode or "standard")
     if mode == "present":
@@ -393,7 +666,7 @@ def executive_view(request: Request, analysis_id: str, mode: str = ""):
 
 @app.get("/analyses/{analysis_id}/evidence", response_class=HTMLResponse)
 def evidence_view(request: Request, analysis_id: str, ev: list[str] = Query(default=[])):
-    user, a = owned_analysis(request, analysis_id)
+    user, a = insight_analysis(request, analysis_id)
     vals = _validations(a["id"])
     model = PR.build(a, validations=vals, lookup=[x for x in ev[:20] if EV_ID.match(x)])
     model["sections"] = ES.build_sections(model, PR.pack_for(a, vals))        # same pack, regrouped like the dashboard
@@ -404,7 +677,7 @@ def evidence_view(request: Request, analysis_id: str, ev: list[str] = Query(defa
 @app.get("/analyses/{analysis_id}/claims", response_class=HTMLResponse)
 def claims_view(request: Request, analysis_id: str, claim: str = "", preset: str = "", metric: str = "",
                 population: str = "", period: str = ""):
-    user, a = owned_analysis(request, analysis_id)
+    user, a = insight_analysis(request, analysis_id)
     vals = _validations(a["id"])
     model = PR.build(a, validations=vals)
     presets = dict(CA.PRESETS)
@@ -424,18 +697,23 @@ def claims_view(request: Request, analysis_id: str, claim: str = "", preset: str
 # Loan-level drill-down (Phase 1). The loans behind one displayed figure, from the same eligible rows and definitions
 # as the dashboard (webapp/lending_activity.py). Borrower name and street are never returned. Every response states the
 # population and whether the loans reproduce the displayed aggregate.
-def _loans_json(user, period, sel, dim, value, displayed_activity, context):
+def _loans_json(user, period, sel, dim, value, displayed_activity, context, horz=None):
+    """horz: the analysis horizon of the displayed figures (Step 7 fix): under a date-filtered horizon only loans
+    approved in its window are listed, so the drill-down reconciles with the figures on screen, not Full history."""
     if dim not in LA.DIMENSIONS or not value or len(value) > 300:
         raise HTTPException(400, "Unknown drill-down selection.")
     ext, _ = AN.bank_data(period, sel)
+    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz and horz.get("filter") else ext["rows"]
     sm = AN.status_map()
-    data = LA.loan_rows(LA.select(ext["rows"], sm, dim, value), sm)
+    data = LA.loan_rows(LA.select(rows, sm, dim, value), sm)
     agg = LA.aggregate(displayed_activity, dim, value)
     checks = LA.reconcile(data["totals"], agg)
     audit(user, "loan_drilldown", context=context, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           dim=dim, value=value, loans=data["totals"]["loans"])
     return JSONResponse({"dimension": dim, "value": value, "selection": LA.describe(dim, value),
-                         "population": LA.POPULATION, "bank": f"{sel['bank_name']}, {sel['bank_state']}",
+                         "population": LA.POPULATION + (f"; approved {horz['start']} to {horz['end']} (analysis horizon "
+                                                        f"{horz['label']})" if horz and horz.get("filter") else ""),
+                         "bank": f"{sel['bank_name']}, {sel['bank_state']}",
                          "as_of": (displayed_activity or {}).get("as_of", ""), "columns": data["columns"],
                          "loans": data["loans"], "totals": data["totals"], "displayed": agg,
                          "reconciles": bool(checks) and all(checks.values()), "checks": checks,
@@ -445,7 +723,8 @@ def _loans_json(user, period, sel, dim, value, displayed_activity, context):
 
 @app.get("/dashboard/loans")
 def dashboard_loans(request: Request, period: str, name: str, state: str, dim: str, value: str, cert: str = "",
-                    loc: list[str] = Query(default=[]), threshold: str = ""):
+                    loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "", hstart: str = "",
+                    hend: str = "", hpin: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
@@ -453,8 +732,12 @@ def dashboard_loans(request: Request, period: str, name: str, state: str, dim: s
         sel = GB.resolve(period, name, state, cert or None, loc or None)
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
-    payload = AN.compute(period, sel, GB.GC.BENCHMARK_STANDARD_MIN if terr else t)
-    return _loans_json(user, period, sel, dim, value, payload.get("activity"), "dashboard")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}")
+    payload = AN.compute(period, sel, GB.GC.BENCHMARK_STANDARD_MIN if terr else t, h)
+    return _loans_json(user, period, sel, dim, value, payload.get("activity"), "dashboard", h)
 
 
 @app.get("/analyses/{analysis_id}/loans")
@@ -466,8 +749,10 @@ def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
                          c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
     except GB.SelectionError:
         raise HTTPException(409, "The saved lender identity no longer resolves in this release.")
-    # reconciled against the figures FROZEN in the Saved Analysis (absent in analyses saved before Phase 1)
-    return _loans_json(user, c["period"], sel, dim, value, a["payload"].get("activity"), f"analysis {a['id']}")
+    # reconciled against the figures FROZEN in the Saved Analysis (absent in analyses saved before Phase 1), with the
+    # approval window as saved (its frozen dates; never resolved again)
+    return _loans_json(user, c["period"], sel, dim, value, a["payload"].get("activity"), f"analysis {a['id']}",
+                       SV.basis_of(a)["horizon"])
 
 
 def owned_job(request, job_id):
@@ -512,4 +797,4 @@ def download(request: Request, job_id: str):
 # Benchmark Intelligence Phase A (investigative comparisons; webapp/benchmark_view.py). The route answers 404 unless
 # FBX_BENCHMARK_INTEL=enabled, so the Executive Summary, dashboard and every existing route are unchanged.
 from . import benchmark_view as BV  # noqa: E402
-BV.register(app, owned_analysis=owned_analysis, page=page, audit=audit, switcher=_switcher)
+BV.register(app, owned_analysis=insight_analysis, page=page, audit=audit, switcher=_switcher)

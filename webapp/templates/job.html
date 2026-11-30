@@ -2,7 +2,8 @@
 {% block head %}{% if job.status in ("queued", "running") %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block content %}
 <h1>Excel report: {{ job.params.bank_name }}, {{ job.params.bank_state }}</h1>
-<p class="muted">Reporting period {{ job.params.period }} &middot; original loan balance threshold <strong>${{ "{:,}".format(job.params.threshold or 350000) }}</strong></p>
+<p class="muted">Reporting period {{ job.params.period }} &middot; original loan balance threshold <strong>${{ "{:,}".format(job.params.threshold or 350000) }}</strong>
+  &middot; analysis horizon <strong>{% set jh = job.params.horizon %}{% if jh and jh.kind != "full" %}{{ jh.label }}: loans approved {{ jh.resolved.start }} to {{ jh.resolved.end }}, performance observed through {{ jh.resolved.as_of }}{% else %}Full available history{% endif %}</strong></p>
 <p class="status s-{{ job.status }}">Status: <strong>{{ job.status | upper }}</strong>
   {% if job.seconds %}&middot; {{ job.seconds }} s{% endif %}
   {% if job.status in ("queued", "running") %}&middot; this page refreshes automatically{% endif %}</p>

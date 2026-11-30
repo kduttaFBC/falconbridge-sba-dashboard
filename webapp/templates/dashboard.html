@@ -3,16 +3,34 @@
 {% block head %}<script src="/static/vendor/chart.umd.min.js"></script><link rel="stylesheet" href="/static/activity.css"><script src="/static/activity.js"></script>{% endblock %}
 {% block content %}
 {% set c = payload.criteria %}
-{% macro hidden(f) %}
+{% set hz = c.horizon if c.horizon else none %}
+{% set hzf = hz and hz.filter %}
+{% set frozen = payload.empty %}
+{% set jbase = ("loans approved " ~ hz.start ~ " to " ~ hz.end) if hzf else "full history" %}
+{% set jfyb = ("loans approved " ~ ([hz.start, "1999-10-01"]|max) ~ " to " ~ hz.end) if hzf else "FY2000 onward" %}
+{% macro hidden(f, with_horizon=true) %}
   <input type="hidden" name="period" value="{{ f.period }}"><input type="hidden" name="name" value="{{ f.name }}">
   <input type="hidden" name="state" value="{{ f.state }}"><input type="hidden" name="cert" value="{{ f.cert }}">
   {% for l in f.loc %}<input type="hidden" name="loc" value="{{ l }}">{% endfor %}
+  {% if with_horizon and f.horizon and f.horizon != "full" %}<input type="hidden" name="horizon" value="{{ f.horizon }}">
+  {% if f.horizon == "custom" %}<input type="hidden" name="hstart" value="{{ f.hstart }}"><input type="hidden" name="hend" value="{{ f.hend }}">{% endif %}
+  {% if f.hpin %}<input type="hidden" name="hpin" value="{{ f.hpin }}">{% endif %}{% endif %}
 {% endmacro %}
 {% macro report_actions() %}
   {% if saved %}
     {% set j = saved.job %}
     {% if j and j.status == "succeeded" %}<a class="button primary" href="/jobs/{{ j.id }}/download">Download Excel workbook (${{ "{:,}".format(c.threshold) }})</a>
     {% elif j %}<a class="button" href="/jobs/{{ j.id }}">Excel workbook: {{ j.status }}&hellip;</a>{% endif %}
+  {% elif frozen %}
+    <button type="button" class="primary" disabled title="No loans in the selected period">Generate Excel workbook</button>
+    <button type="button" disabled title="No loans in the selected period">Save analysis</button>
+  {% elif hzf %}
+    <form method="post" action="/jobs">{{ hidden(form) }}<input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="threshold" value="{{ c.threshold }}">
+      <button type="submit" class="primary" title="Workbook for loans approved {{ hz.start }} to {{ hz.end }}">Generate Excel workbook (${{ "{:,}".format(c.threshold) }}, {{ hz.label }})</button></form>
+    <form method="post" action="/analyses">{{ hidden(form) }}<input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="threshold" value="{{ c.threshold }}"><input type="hidden" name="view" value="total">
+      <button type="submit" title="Saves loans approved {{ hz.start }} to {{ hz.end }} with these dates fixed">Save analysis ({{ hz.label }})</button></form>
   {% else %}
     <form method="post" action="/jobs">{{ hidden(form) }}<input type="hidden" name="token" value="{{ token }}">
       <input type="hidden" name="threshold" value="{{ c.threshold }}">
@@ -28,12 +46,31 @@
     <div class="eyebrow">SBA 7(a) Historical Performance &middot; SBA FOIA data as of {{ c.as_of }}</div>
     <h1 class="bank">{{ c.bank_name }} <span class="st">{{ c.bank_state }}</span></h1>
     <div class="idline">FDIC certificate {{ c.cert or "none published" }} &middot; SBA lender ID{{ "s" if c.location_ids|length > 1 }}
-      {{ c.location_ids|join(", ") }} &middot; original loan balance threshold <strong>${{ "{:,}".format(c.threshold) }}</strong></div>
+      {{ c.location_ids|join(", ") }} &middot; original loan balance threshold <strong>${{ "{:,}".format(c.threshold) }}</strong>
+      {% if hz %}&middot; analysis horizon <strong>{{ hz.label }}</strong>{% endif %}</div>
   </div>
-  <div class="actions">{{ report_actions() }}<a class="button" href="/">New analysis</a></div>
+  <div class="actions">{{ report_actions() }}{% if not frozen and not horizon_error %}<a class="button" href="/compare?{{ ({'period': c.period, 'threshold': c.threshold, 'l': c.bank_state ~ '|' ~ (c.cert or '') ~ '|' ~ c.bank_name} | urlencode) ~ (('&' ~ ({'horizon': hz.kind} | urlencode) ~ ('&' ~ ({'hstart': hz.start, 'hend': hz.end} | urlencode) if hz.kind == 'custom' else '&hpin=' ~ hz.start ~ '..' ~ hz.end)) if hzf else '') }}">Compare with other lenders</a>{% endif %}<a class="button" href="/">New analysis</a></div>
 </section>
-{% if saved %}<p class="note-saved">Saved analysis &middot; {{ saved.created }} &middot; figures frozen as saved &middot;
-  Excel workbook generated for the same criteria{% if saved.job %}: {{ saved.job.status }}{% endif %}.</p>{% endif %}
+{% if saved %}{% set sb = saved.basis %}<p class="note-saved">Saved analysis &middot; {{ saved.created }} &middot; figures frozen as saved &middot;
+  Excel workbook generated for the same criteria{% if saved.job %}: {{ saved.job.status }}{% endif %}.</p>
+<details class="saved-basis" id="saved-basis"><summary>Saved analysis basis: SBA FOIA release {{ sb.release.as_of }} &middot;
+  {% if sb.horizon.filter %}{{ sb.horizon.label }}, loans approved {{ sb.horizon.start }} to {{ sb.horizon.end }}{% else %}{{ sb.horizon.label }}{% endif %}
+  &middot; threshold ${{ "{:,}".format(sb.threshold) }}{% if saved.version_changes %} &middot; <strong>saved with earlier versions</strong>{% endif %}</summary>
+  <table class="data fine"><tbody>
+    <tr><th>SBA FOIA release</th><td>{{ sb.release.period }} (reporting date {{ sb.release.as_of }}); {% for f in sb.release.files %}{{ f.name }}{% if f.sha256 %} (SHA-256 {{ f.sha256[:12] }}&hellip;){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
+    <tr><th>Lender</th><td>{{ sb.lender.bank_name }}, {{ sb.lender.bank_state }} &middot; FDIC {{ sb.lender.cert or "none" }} &middot; SBA lender ID(s) {{ (sb.lender.location_ids or [])|join(", ") }}</td></tr>
+    <tr><th>Original loan balance threshold</th><td>${{ "{:,}".format(sb.threshold) }}</td></tr>
+    <tr><th>Analysis horizon</th><td>{{ sb.horizon.description }}{% if sb.horizon.filter and sb.horizon.kind != "custom" %}. Resolved when saved and kept: reopening never moves the window{% endif %}{% if not sb.horizon.recorded %}. Saved before analysis horizons: Full history, as saved{% endif %}</td></tr>
+    <tr><th>SBA benchmark</th><td>{{ sb.benchmark.method }}{% if sb.benchmark.loans is not none %}: {{ "{:,}".format(sb.benchmark.loans) }} SBA loans in {{ sb.benchmark.industries }} industries{% endif %}</td></tr>
+    <tr><th>Data quality classification</th><td>{{ sb.data_quality.version }}</td></tr>
+    <tr><th>Calculation version</th><td>{{ sb.calculation_version }}</td></tr>
+  </tbody></table>
+  {% if saved.legacy %}<p class="fine">This analysis was saved before analysis horizons; it has no recorded basis. The details above are read from its frozen figures; the record is not changed.</p>{% endif %}
+</details>
+{% if saved.version_changes %}<p class="warn" id="version-note"><strong>Saved with earlier versions.</strong> These figures are shown exactly as saved and are not recalculated with the current version:
+  {% for v in saved.version_changes %}{{ v.name|replace("_", " ") }} {{ v.saved.split(" (")[0] }} (current {{ v.current.split(" (")[0] }}){% if not loop.last %}; {% endif %}{% endfor %}.
+  Start a new analysis to see the current calculation.</p>{% endif %}
+{% endif %}
 {% if threshold_error %}<p class="warn">{{ threshold_error }} The default $350,000 is shown.</p>{% endif %}
 
 <div class="tbar">  {% if not saved %}
@@ -46,6 +83,40 @@
   {% endif %}
   <span class="muted tnote">Applies to the dashboard and the Excel workbook</span>
 </div>
+{% if not saved and horizon_kinds %}
+<div class="tbar hbar">
+  <form method="get" action="/dashboard" class="tform" id="hform">{{ hidden(form, with_horizon=false) }}
+    <input type="hidden" name="threshold" value="{{ form.threshold }}">
+    <input type="hidden" name="tab" value="{{ tab }}" class="keep-tab">
+    <span class="inline">Analysis horizon</span>
+    <span class="chips">{% for k, label in horizon_kinds %}{% if k != "custom" %}<button type="submit" name="horizon" value="{{ k }}" class="chip{% if form.horizon == k %} on{% endif %}">{{ label }}</button>{% endif %}{% endfor %}
+      <button type="button" class="chip{% if form.horizon == 'custom' %} on{% endif %}" id="hcustom-btn" aria-expanded="{{ 'true' if form.horizon == 'custom' else 'false' }}">Custom date range&hellip;</button></span>
+    <span id="hcustom" {% if form.horizon != "custom" %}hidden{% endif %}>
+      <label class="inline">Start <input type="date" name="hstart" value="{{ form.hstart }}" max="{{ c.as_of }}"></label>
+      <label class="inline">End <input type="date" name="hend" value="{{ form.hend or c.as_of }}" max="{{ c.as_of }}"></label>
+      <button type="submit" name="horizon" value="custom">Apply</button></span>
+  </form>
+</div>
+{% endif %}
+<script>(function () { const b = document.getElementById("hcustom-btn"); if (!b) return;
+  b.addEventListener("click", () => { const c = document.getElementById("hcustom"); c.hidden = !c.hidden; b.setAttribute("aria-expanded", String(!c.hidden)); }); })();</script>
+{% if hz %}<p class="hperiod"><strong>Selected period:</strong> loans approved {{ hz.start or "from the first record" }} to {{ hz.end }}
+  &middot; performance observed through {{ hz.observation_date }} &middot; SBA FOIA data as of {{ c.as_of }}</p>{% endif %}
+{% if hzf %}<p class="warn hnote">Figures cover only the loans approved in the selected period. Statuses and charge-offs are
+  observed through {{ c.as_of }}{% if hz.end != c.as_of %}, not as of {{ hz.end }}{% endif %}: cumulative performance to date, not a default probability over a
+  fixed period, and younger cohorts have had less time to default. The SBA benchmark uses SBA loans approved in the same
+  window, in this lender's industries within it. The Excel workbook and a saved analysis cover the same selected
+  period{% if hz.kind != "custom" %}; a saved analysis keeps the dates {{ hz.start }} to {{ hz.end }}{% endif %}.</p>{% endif %}
+{% if horizon_error %}<p class="warn" id="herr"><strong>Analysis horizon not applied:</strong> {{ horizon_error }}
+  No figures are shown; choose a valid horizon above or Full available history.</p>
+{% elif frozen %}<section class="card" id="hempty"><h2>No loans in the selected period</h2><p>{{ payload.message }}</p>
+  {% set hd = payload.horizon_disclosure %}
+  {% if hd %}<p class="fine">Loans of this lender excluded because the ApprovalDate is missing or unreadable:
+  {{ hd.excluded.lender.loans }}. Approvals in the window never disbursed (outside the analysed population):
+  {{ hd.undisbursed.loans }}.</p>{% endif %}
+  <p class="fine">No financial figure is shown: an empty population has no rate (never 0%).</p></section>
+{% endif %}
+{% if not frozen %}
 <nav class="tabs" role="tablist">
   <button type="button" data-tab="executive" role="tab">Executive Portfolio</button>
   <button type="button" data-tab="activity" role="tab">Lending Activity</button>
@@ -79,7 +150,7 @@
   </section>
   <section class="card">
     <div class="sec-head"><h2>% Cum. Defaulted by SBA benchmark group</h2>
-      <span class="muted">the directly comparable measure &middot; loans approved FY2000 onward</span></div>
+      <span class="muted">the directly comparable measure &middot; {{ jfyb if hzf else "loans approved FY2000 onward" }}</span></div>
     <div class="tiles" id="dtiles"></div>
     <p class="fine caveat" id="tiles-caveat"></p>
     <p class="fine">Bank rates for Standard and Small use the bank threshold split, an enhancement beyond FalconBridge's
@@ -96,7 +167,7 @@
 <div class="tab" id="tab-analysis">
   <div class="subnav">
     <button type="button" data-sub="vintages">Vintages</button><button type="button" data-sub="industries">Industries</button><button type="button" data-sub="subprograms">Subprograms</button><button type="button" data-sub="staticpool">Static pool</button>
-    <span class="muted">Bank: full history (PerformanceSummary rows) &middot; SBA: industry-matched benchmark, FY2000 onward</span>
+    <span class="muted">Bank: {{ jbase }} (PerformanceSummary rows) &middot; SBA: industry-matched benchmark, {{ jfyb }}</span>
   </div>
   <div class="sub" id="sub-vintages">
     <section class="card" id="v-chart-card"><div class="sec-head"><h2>% Cum. Defaulted by vintage</h2>
@@ -112,7 +183,7 @@
     <section class="card"><div id="t-ind"></div></section>
   </div>
   <div class="sub" id="sub-subprograms">
-    <section class="card"><div class="sec-head"><h2>Subprograms</h2><span class="muted">FalconBridge display labels &middot; full history</span></div>
+    <section class="card"><div class="sec-head"><h2>Subprograms</h2><span class="muted">FalconBridge display labels &middot; {{ jbase }}</span></div>
       <div id="t-sub"></div></section>
   </div>
   <div class="sub" id="sub-staticpool">
@@ -162,7 +233,7 @@
     <p class="fine">FalconBridge's method applies the loan size threshold to the SBA benchmark only. This split applies the
       same rule (GrossApproval rounded to whole dollars &gt; ${{ "{:,}".format(c.threshold) }}) to the bank's loans; the bank's
       original portfolio measures are on the Executive Portfolio screen. Workbook sheet: Threshold_Analysis.</p>
-    <div class="seg small" id="hsel"><button type="button" data-h="full">Full history</button><button type="button" data-h="fy2000">FY2000 onward</button></div>
+    <div class="seg small" id="hsel"><button type="button" data-h="full">{{ "Selected period" if hzf else "Full history" }}</button><button type="button" data-h="fy2000">{{ "Selected period, FY2000 onward" if hzf else "FY2000 onward" }}</button></div>
     <div id="t-split"></div></details>
 </div>
 
@@ -175,12 +246,16 @@
   <section class="card"><h2>Methodology disclosures</h2>
     <ul class="disc" id="disc"></ul>
     <table class="small"><thead><tr><th></th><th>Bank (PerformanceSummary K:W)</th><th>SBA benchmark (X:CE)</th></tr></thead><tbody>
-      <tr><th>Approval years</th><td>Full history; FY2000 onward for benchmark comparisons</td><td>FY2000 onward</td></tr>
+      <tr><th>Approval years</th><td>{% if hzf %}Selected period ({{ jbase }}); its FY2000-onward part for benchmark comparisons{% else %}Full history; FY2000 onward for benchmark comparisons{% endif %}</td><td>{% if hzf %}The same window, FY2000-onward part{% else %}FY2000 onward{% endif %}</td></tr>
       <tr><th>Defaulted</th><td>LoanStatus CHGOFF / CLSLN</td><td>ChargeOffDate present</td></tr>
       <tr><th>Est. outstanding</th><td>LoanStatus active group (EXEMPT)</td><td>No PaidInFullDate and no ChargeOffDate</td></tr>
-      <tr><th>Industries (totals, vintages)</th><td>The bank's loans</td><td>SBA loans in all of the bank's industries</td></tr>
+      <tr><th>Industries (totals, vintages)</th><td>The bank's loans</td><td>{% if hzf %}SBA loans in the bank's industries within the selected period (D4){% else %}SBA loans in all of the bank's industries{% endif %}</td></tr>
       <tr><th>Loss severity, cum. loss totals</th><td>Pooled</td><td>Default-weighted industry average (template formula)</td></tr>
     </tbody></table></section>
+  <section class="card" id="hz-card"><div class="sec-head"><h2>Analysis horizon</h2><span class="muted" id="hz-sub"></span></div>
+    <div id="hz"></div></section>
+  <section class="card" id="dq-card"><div class="sec-head"><h2>Data quality exceptions</h2><span class="muted" id="dq-sub"></span></div>
+    <div id="dq"></div></section>
   <section class="card"><h2>FalconBridge definitions</h2><p class="fine">From the FalconBridge workbook Glossary, as in the generated workbook.</p>
     <div id="gloss"></div></section>
   <details class="card"><summary><h2 class="inline-h">Supplementary analysis</h2> <span class="badge">Not in FalconBridge's PerformanceSummary</span></summary>
@@ -215,6 +290,10 @@
   ["noncre", "cre"].forEach((g) => { if (!P.benchmark[g]) P.benchmark[g] = {name: g === "cre" ? "CRE" : "Non-CRE", total: {loans: 0}, vintage: [], sector: []}; });
   const C = P.criteria, B = P.bank, BM = P.benchmark, I = P.insights;
   const T = "$" + C.threshold.toLocaleString("en-US");
+  // Step 5: wording for a selected analysis horizon (Full history: the existing wording, unchanged)
+  const HZ_ = C.horizon || null, HZF = !!(HZ_ && HZ_.filter);
+  const BASE = HZF ? `loans approved ${HZ_.start} to ${HZ_.end}` : "full history";
+  const FYB = HZF ? `loans approved ${HZ_.start > "1999-10-01" ? HZ_.start : "1999-10-01"} to ${HZ_.end}` : "FY2000 onward";
   const BLUE = "#2a78d6", ORANGE = "#eb6834", AQUA = "#1baf7a", GREY = "#8a8984", INK = "#1d2733", MUTED = "#5d6b7a", GRID = "#e9edf1";
   let tab = "{{ tab }}", sub = "vintages", bg = "total", hist = "full";
   const isNum = (v) => typeof v === "number" && isFinite(v);
@@ -236,6 +315,12 @@
     const Z = P.seasoning;
     if (!Z || !Z.vintages.length) return "";
     const r = Z.bands[Z.bands.length - 1];
+    if (Z.horizon) {
+      const sh = Z.bands.filter((b) => b.bank_loans || Math.round((isNum(b.sba_share) ? b.sba_share : 0) * 10000));
+      const h = sh.length ? sh[sh.length - 1] : r;
+      return sh.length <= 1 ? "" : `Not age-adjusted: ${pct(h.bank_share)} of the bank's original amount in the selected period was disbursed ${esc(h.span)}${PY && h.to === PY.year ? "*" : ""}, ` +
+      `against ${pct(h.sba_share)} of the SBA benchmark's; newer loans have had less time to default. See portfolio age on Executive Portfolio.`;
+    }
     return `Not age-adjusted: ${pct(r.bank_share)} of the bank's original amount was disbursed ${Z.recent_from}–${yl(Z.recent_to)}, ` +
       `against ${pct(r.sba_share)} of the SBA benchmark's; newer loans have had less time to default. See portfolio age on Executive Portfolio.`;
   }
@@ -280,9 +365,9 @@
       ["Avg. Loan Age (mths)", "age", months], ["# of Loans Defaulted", "chgoff", int],
       ["% Cum. Defaulted", "cum_def", pct, "hl"], ["% Loss Severity †", "severity", pct], ["% Cum. Loss †", "cum_loss", pct],
       ["PURCH(NOT C/O) (%)", "purch_pct", pct]];
-    const bankHead = pre ? "Bank<br><small>full history</small>" : "Bank<br><small>full history = FY2000 onward</small>";
-    const head = ["Measure", bankHead].concat(pre ? ["Bank<br><small>FY2000 onward</small>"] : [])
-      .concat(["All SBA 7(a)<br><small>industry-matched</small>", `Standard<br><small>&gt; ${T}</small>`, "Bank vs All SBA<br><small>FY2000 onward basis</small>"]);
+    const bankHead = pre ? `Bank<br><small>${BASE}</small>` : (BASE === FYB ? `Bank<br><small>${BASE}</small>` : `Bank<br><small>${BASE} = ${FYB}</small>`);
+    const head = ["Measure", bankHead].concat(pre ? [`Bank<br><small>${FYB}</small>`] : [])
+      .concat(["All SBA 7(a)<br><small>industry-matched</small>", `Standard<br><small>&gt; ${T}</small>`, `Bank vs All SBA<br><small>${FYB} basis</small>`]);
     const benchVal = (row, k) => k === "age" ? "–" : (row.loans ? row[k] : null);
     const rows = ROWS.map(([label, k, f, cls]) => {
       const cells = [label, full.loans ? f(full[k]) : "No loans"];
@@ -299,8 +384,8 @@
     document.getElementById("src-note").hidden = !NOTES.length;
     document.getElementById("score-notes").innerHTML =
       "† " + esc(I.severity_note) + " Est. outstanding figures are original amounts, not current principal." +
-      (pre ? ` The bank's full history includes ${int(pre)} loan(s) approved before FY2000; differences use loans approved FY2000 onward.` : "") +
-      (!comparable ? " The bank has no loans approved FY2000 onward, so no benchmark difference is shown." : "");
+      (pre ? (HZF ? ` The selected period includes ${int(pre)} loan(s) approved before FY2000; differences use ${FYB}.` : ` The bank's full history includes ${int(pre)} loan(s) approved before FY2000; differences use loans approved FY2000 onward.`) : "") +
+      (!comparable ? ` The bank has no ${HZF ? FYB : "loans approved FY2000 onward"}, so no benchmark difference is shown.` : "");
     if (LEGACY) document.getElementById("dtiles").innerHTML = '<p class="muted">Saved with an earlier dashboard version: benchmark group default rates were not stored with this analysis. Start a new analysis for the same criteria to see them.</p>';
     else document.getElementById("dtiles").innerHTML = P.default_line.map((x) => {
       const bank = x.bank_loans === null ? '<div class="t-bank muted">Bank: not split by loan term</div>'
@@ -325,6 +410,15 @@
     }
     card.hidden = false;
     const e = Z.bands[0];
+    if (Z.horizon) {                                       // only the bands the selected populations occupy
+      const shown = Z.bands.filter((b) => b.bank_loans || Math.round((isNum(b.sba_share) ? b.sba_share : 0) * 10000));
+      const B_ = shown.length ? shown : Z.bands;
+      call.innerHTML = `<strong>Read the % Cum. Defaulted comparison with portfolio age in mind.</strong> ` +
+        (B_.length === 1 ? `All of the bank's and the SBA benchmark's original gross amount in the selected period was disbursed ${esc(B_[0].span)}. ` :
+          B_.slice().reverse().map((b) => `Disbursed ${esc(b.span)}${PY && b.to === PY.year ? "*" : ""}: bank ${pct(b.bank_share)}, SBA benchmark ${pct(b.sba_share)}.`).join(" ") + " ") +
+        `Cumulative default rates depend on how long loans have been outstanding and on conditions in each vintage, ` +
+        `so portfolios of different ages are not directly comparable. FalconBridge's benchmark figures above are unchanged; compare vintage by vintage below.` + pyNote();
+    } else
     call.innerHTML = `<strong>Read the % Cum. Defaulted comparison with portfolio age in mind.</strong> Disbursed in ${Z.recent_from}–${yl(Z.recent_to)}: ` +
       `bank ${pct(r.bank_share)} of original gross amount, SBA benchmark ${pct(r.sba_share)}. Disbursed ${e.to} or earlier: bank ${pct(e.bank_share)}, ` +
       `SBA benchmark ${pct(e.sba_share)}. Cumulative default rates depend on how long loans have been outstanding and on conditions in each vintage, ` +
@@ -381,13 +475,22 @@
         line(C.bank_name, yrs.map((y) => by[y] && by[y].loans ? num(by[y].cum_def) : null), BLUE, false, yrs.map((y) => by[y] && by[y].loans ? int(by[y].loans) + " loans" : "no bank loans")),
         line("All SBA 7(a), industry-matched", BM.total.vintage.map((r) => r.loans ? num(r.cum_def) : null), GREY, true, BM.total.vintage.map((r) => int(r.loans) + " SBA loans"))], {fmt: pct});
     }
+    const COV = HZF && P.horizon_disclosure && P.horizon_disclosure.coverage ? Object.fromEntries(P.horizon_disclosure.coverage.vintages.map((v) => [String(v.vintage), v])) : null;
+    const cov = (y) => { const v = COV && COV[String(y)]; return !v ? "–" : `${pct(v.coverage)}${v.partial ? '<br><span class="badge-partial">partial: approval boundary</span>' : ""}`; };
     const rows = shown.map((r) => { const s = sv[r.year] || {};
       return {cells: [yl(r.year), int(r.loans), money(r.orig), int(r.active), int(r.chgoff), pct(r.cum_def), pct(r.cum_loss),
-        s.loans ? int(s.loans) : "–", s.loans ? pct(s.cum_def) : "–", s.loans ? pct(s.cum_loss) : "–"]}; });
+        s.loans ? int(s.loans) : "–", s.loans ? pct(s.cum_def) : "–", s.loans ? pct(s.cum_loss) : "–"].concat(COV ? [cov(r.year)] : [])}; });
+    const DXb = B.full.total.date_exceptions, DXs = BM.total.date_exceptions;
+    if ((DXb && DXb.loans) || (DXs && DXs.loans))                // F4: published dates after the reporting date
+      rows.push({cls: "dx", cells: ["Date exceptions‡", int(DXb ? DXb.loans : 0), money(DXb ? DXb.orig : 0), int(DXb ? DXb.active : 0),
+        int(DXb ? DXb.chgoff : 0), DXb && DXb.loans ? pct(DXb.cum_def) : "–", DXb && DXb.loans ? pct(DXb.cum_loss) : "–",
+        DXs && DXs.loans ? int(DXs.loans) : "–", DXs && DXs.loans ? pct(DXs.cum_def) : "–", DXs && DXs.loans ? pct(DXs.cum_loss) : "–"].concat(COV ? [cov("Date exceptions")] : [])});
     document.getElementById("t-vint").innerHTML = rows.length ? table(["Vintage", "# of Loans Orig.", "Orig. Bal.", "Est. # Outstanding", "# Defaulted",
-      "% Cum. Defaulted", "% Cum. Loss", "SBA # of Loans", "SBA % Cum. Defaulted", "SBA % Cum. Loss"], rows) : '<p class="muted">No bank loans disbursed 1999 or later.</p>';
+      "% Cum. Defaulted", "% Cum. Loss", "SBA # of Loans", "SBA % Cum. Defaulted", "SBA % Cum. Loss"].concat(COV ? ["Approval coverage"] : []), rows) : '<p class="muted">No bank loans disbursed 1999 or later.</p>';
     document.getElementById("v-note").textContent = (early.length ? `${early.reduce((a, r) => a + r.loans, 0)} bank loan(s) disbursed before 1999 are in the full-history totals; FalconBridge's PerformanceSummary hides those vintage rows. ` : "") +
-      "SBA vintages cover SBA loans in this bank's industries (FalconBridge's industry-matched method, PRELIMINARY)." + pyNote();
+      "SBA vintages cover SBA loans in this bank's industries (FalconBridge's industry-matched method, PRELIMINARY)." + pyNote() +
+      (COV ? " Approval coverage: share of the lender's eligible loans of that disbursement vintage that were approved in the selected window; below 100% the vintage is only partly in the cohort (approval-period boundary), which is different from the partial reporting year." : "") +
+      ((DXb && DXb.loans) || (DXs && DXs.loans) ? " ‡ Date exceptions: loans whose published first disbursement date is after the reporting date. They are in the totals but in no vintage year; see Methodology & Reports, Data quality exceptions." : "");
   }
   function industries() {
     const all = B.full.total.industry.filter((r) => r.loans > 0).sort((a, b) => b.orig - a.orig);
@@ -404,7 +507,7 @@
     const headI = ["Industry (NAICS description)", "NAICS", "% of Total Orig.", "# of Loans", "Orig. Bal.", "Est. # Outstanding", "% Cum. Defaulted", "% Cum. Loss", "SBA # of Loans", "SBA % Cum. Defaulted", "SBA % Cum. Loss"];
     const first = rows.slice(0, 15), rest = rows.slice(15);
     document.getElementById("t-ind").innerHTML = table(headI, first) + (rest.length ? `<details><summary>Show all ${rows.length} industries</summary>${table(headI, rest)}</details>` : "") +
-      '<p class="fine">Bank: full history. SBA: every SBA loan in the industry, FY2000 onward (PRELIMINARY). "Small sample": fewer than 10 bank loans.</p>' +
+      `<p class="fine">Bank: ${BASE}. SBA: every SBA loan in the industry, ${HZF ? "approved in the same window (FY2000-onward part)" : "FY2000 onward"} (PRELIMINARY).` + ' "Small sample": fewer than 10 bank loans.</p>' +
       (ageCaveat() ? `<p class="fine caveat">${esc(ageCaveat())}</p>` : "");
   }
   function subprograms() {
@@ -494,9 +597,9 @@
   // ------------------------------------------------------------ Benchmark Analysis
   function benchmark() {
     const fy = B.fy2000.total.total, pop = P.benchmark_population, pre = I.groups.total.pre_fy2000_loans || 0;
-    document.getElementById("basis").innerHTML = `<strong>Comparison basis:</strong> ${esc(C.bank_name)} loans approved FY2000 onward (${int(fy.loans)} loans` +
+    document.getElementById("basis").innerHTML = `<strong>Comparison basis:</strong> ${esc(C.bank_name)} ${HZF ? FYB : "loans approved FY2000 onward"} (${int(fy.loans)} loans` +
       (pre ? `; ${int(pre)} earlier loans excluded` : "") + `) vs the industry-matched SBA 7(a) benchmark: ${int(BM.total.total.loans)} SBA loans in this bank's ` +
-      `${int(pop.industries)} industries, approved FY2000 onward (of ${int(pop.loans)} SBA 7(a) loans in the benchmark population). <span class="badge">PRELIMINARY</span>` +
+      `${int(pop.industries)} industries${HZF ? " within the selected period, approved in the same window (FY2000-onward part)" : ", approved FY2000 onward"} (of ${int(pop.loans)} SBA 7(a) loans in the benchmark population). <span class="badge">PRELIMINARY</span>` +
       NOTES.map((n) => `<br><span class="src-inline"><strong>${esc(n.title)}.</strong> ${esc(n.short)}</span>`).join("");
     const lim = document.getElementById("b-limit"), body = document.getElementById("b-body");
     lim.hidden = fy.loans > 0; body.hidden = !(fy.loans > 0);
@@ -516,10 +619,10 @@
       document.getElementById("b-chart-wrap").hidden = !enough;
       document.getElementById("b-chart-note").textContent = enough ? (bg === "total" ? "" : "Bank series uses the bank threshold split (enhancement).") + pyNote() : "Vintage trend not shown: fewer than 3 vintages with bank loans in this group.";
       if (enough) chart("c-bvint", "line", yrs, [
-        line(C.bank_name + " (FY2000 onward)", yrs.map((y) => bv[y] && bv[y].loans ? num(bv[y].cum_def) : null), BLUE, false, yrs.map((y) => bv[y] && bv[y].loans ? int(bv[y].loans) + " loans" : "no bank loans")),
+        line(C.bank_name + ` (${FYB})`, yrs.map((y) => bv[y] && bv[y].loans ? num(bv[y].cum_def) : null), BLUE, false, yrs.map((y) => bv[y] && bv[y].loans ? int(bv[y].loans) + " loans" : "no bank loans")),
         line(BM[bg].name === "All SBA 7(a)" ? "All SBA 7(a)" : `SBA ${BM[bg].name}`, sv.map((r) => r.loans ? num(r.cum_def) : null), GREY, true, sv.map((r) => int(r.loans) + " SBA loans"))], {fmt: pct});
       const rowsI = P.industry_comparison[bg].slice(0, 15);
-      document.getElementById("bi-sub").textContent = `${BM[bg].name === "All SBA 7(a)" ? "All loans" : BM[bg].name} · bank FY2000 onward vs every SBA loan in the industry · largest 15 by bank amount`;
+      document.getElementById("bi-sub").textContent = `${BM[bg].name === "All SBA 7(a)" ? "All loans" : BM[bg].name} · bank ${FYB} vs every SBA loan in the industry · largest 15 by bank amount`;
       document.getElementById("t-bind").innerHTML = rowsI.length ? table(["Industry", "Bank # of Loans", "Bank % Cum. Defaulted", "SBA % Cum. Defaulted", "Difference", "Bank % Cum. Loss", "SBA % Cum. Loss"],
         rowsI.map((r) => ({cells: [esc(ind(r.name)) + (r.loans < 10 ? ' <span class="tag-s">small sample</span>' : ""), int(r.loans), pct(r.bank_cum_def),
           r.sba_loans ? pct(r.sba_cum_def) : "No SBA loans", r.loans < 10 ? `<span class="muted">${pp(r.diff_cum_def)}</span>` : `${pp(r.diff_cum_def)} <span class="dir">${dir(r.diff_cum_def)}</span>`,
@@ -530,7 +633,7 @@
     const M = [["# of Loans Orig.", "loans", int], ["Orig. Bal. ($)", "orig", money], ["Average Balance ($)", "avg", money], ["Est. # of Loans Outstanding", "active", int],
       ["Est. Orig. Bal. of loans Outstanding ($)", "active_orig", money], ["# of Loans Defaulted", "chgoff", int], ["% Cum. Defaulted", "cum_def", pct, "hl"],
       ["% Loss Severity †", "severity", pct], ["% Cum. Loss †", "cum_loss", pct], ["PURCH(NOT C/O) (%)", "purch_pct", pct]];
-    document.getElementById("t-bdetail").innerHTML = table(["SBA benchmark, FY2000 onward"].concat(G.map((x) => x[1])),
+    document.getElementById("t-bdetail").innerHTML = table([HZF ? "SBA benchmark, same window (FY2000-onward part)" : "SBA benchmark, FY2000 onward"].concat(G.map((x) => x[1])),
       M.map(([l, k, f, cls]) => ({cells: [l].concat(G.map(([g]) => BM[g].total.loans ? f(BM[g].total[k]) : "No loans")), cls})));
     document.getElementById("bd-note").textContent = "† " + I.severity_note;
     document.querySelectorAll("#hsel button").forEach((b) => b.classList.toggle("on", b.dataset.h === hist));
@@ -538,29 +641,116 @@
       ["Est. Orig. Bal. of loans Outstanding ($)", "active_orig", money], ["# of Loans Defaulted", "chgoff", int], ["Gross charge-offs ($)", "chgoff_amt", money],
       ["% Cum. Defaulted", "cum_def", pct, "hl"], ["% Loss Severity", "severity", pct], ["% Cum. Loss", "cum_loss", pct]];
     const HG = [["above", "Above " + T], ["below", "At or below " + T], ["total", "All loans"]];
-    document.getElementById("t-split").innerHTML = table([hist === "full" ? "Bank, full history" : "Bank, FY2000 onward"].concat(HG.map((x) => x[1])),
+    document.getElementById("t-split").innerHTML = table([hist === "full" ? `Bank, ${BASE}` : `Bank, ${FYB}`].concat(HG.map((x) => x[1])),
       SM.map(([l, k, f, cls]) => ({cells: [l].concat(HG.map(([g]) => B[hist][g].total.loans ? f(B[hist][g].total[k]) : "No matching loans")), cls})));
   }
 
   // ------------------------------------------------------------ Methodology & Reports
   function reports() {
     document.getElementById("disc").innerHTML = [
-      "<strong>% Cum. Defaulted</strong> is the primary comparable measure: original amount of defaulted loans ÷ original gross amount, on the same basis for bank and benchmark.",
+      "<strong>% Cum. Defaulted</strong> is the primary comparable measure: original amount of defaulted loans ÷ original gross amount, on the same basis for bank and benchmark. It is amount-based, not a count of loans.",
       ...NOTES.map((n) => `<strong>${esc(n.title)}.</strong> ${esc(n.detail)}`),
       ...(PY ? [esc(PY.note.replace(/^\* /, "Partial year: "))] : []),
       "† " + esc(I.severity_note),
+      HZF ? `Analysis horizon (${esc(HZ_.label)}): every figure uses the lender's loans approved ${HZ_.start} to ${HZ_.end} (ApprovalDate, inclusive); statuses and charge-offs are observed through ${C.as_of}. Benchmark comparisons use the FY2000-onward part of the window for both the bank and the SBA benchmark, with the SBA benchmark matched to the lender's industries within the window (D4), so its population can differ from a Full-history FY2000 comparison. Loans without a readable ApprovalDate are excluded from the window and disclosed.` :
       "Bank portfolio measures use the bank's full history; benchmark comparisons use the bank's loans approved FY2000 onward, the benchmark's population.",
       `Threshold ${T}: Standard / above = GrossApproval rounded to whole dollars greater than the threshold; Small / at or below = the rest. The same threshold is used in the Excel workbook.`,
       "The bank loan size split is an enhancement beyond FalconBridge's original workbook; FalconBridge applies the threshold to the benchmark only.",
       "SBA benchmark: PRELIMINARY industry-matched benchmark (FalconBridge's SBA Orig_v2 method), subject to FalconBridge's confirmation.",
       "Excluded: LIQUID (%) (template formula flagged; no LIQUID status in this release) and template cells flagged for review in Benchmark_Notes.",
       "Est. # of Loans Outstanding and Est. Orig. Bal. of loans Outstanding are original amounts, not current principal.",
-    ].concat(I.rules.map(esc)).map((t) => `<li>${t}</li>`).join("");
+      "Avg. Loan Age averages active loans with a valid age only (first disbursement on or before the reporting date; 0 months is valid). Loans disbursed after the reporting date, or with a missing or invalid date, are excluded and counted under Data quality exceptions; n/a when no active loan has a valid age.",
+      "Date exceptions: loans disbursed, paid in full or charged off after the reporting date keep their published dates and stay in every total and status-based rate; they are shown in separately labelled Date exceptions rows and columns instead of a year.",
+    ].concat(I.rules.map((r) => esc(HZF ? r.replace("(full history)", `(${BASE})`) : r))).map((t) => `<li>${t}</li>`).join("");
+    dqPanel();
+    hzPanel();
     const secs = {};
     P.glossary.forEach((g) => { (secs[g.section] = secs[g.section] || []).push(g); });
     document.getElementById("gloss").innerHTML = LEGACY ? '<p class="muted">Not stored with this saved analysis; see the Glossary sheet of its Excel workbook.</p>' : Object.entries(secs).map(([s, rows], i) =>
       `<details ${i === 1 ? "open" : ""}><summary>${esc(s)}</summary><table class="small defs"><tbody>${rows.map((g) =>
         `<tr><th>${esc(g.field)}</th><td>${esc(g.definition)}</td></tr>`).join("")}</tbody></table></details>`).join("");
+  }
+  // Data quality exceptions (data_quality.py): classification and disclosure only; three scopes kept apart
+  function ttable(head, rows, numCols) {
+    const n = new Set(numCols || []);
+    return `<table class="data small"><thead><tr>${head.map((h, i) => `<th class="${n.has(i) ? "num" : ""}">${h}</th>`).join("")}</tr></thead><tbody>` +
+      rows.map((r) => `<tr>${r.map((x, i) => `<td class="${n.has(i) ? "num" : ""}">${x}</td>`).join("")}</tr>`).join("") + "</tbody></table>";
+  }
+  function hzPanel() {                                    // Step 5: horizon disclosures (H1, D4/H2, D7)
+    const el = document.getElementById("hz"), H = P.horizon_disclosure;
+    if (!H) { el.innerHTML = '<p class="muted">Not stored with this saved analysis (saved before the analysis horizon). Its figures are Full history.</p>'; return; }
+    document.getElementById("hz-sub").textContent = HZF ? `${HZ_.label}: ${HZ_.start} to ${HZ_.end}` : "Full available history";
+    const ex = H.excluded, un = H.undisbursed || {};
+    let html = `<dl class="facts"><dt>Approval-date window</dt><dd>${HZF ? `${esc(HZ_.start)} to ${esc(HZ_.end)} (ApprovalDate, inclusive)` : `Full available history (no filter)${HZ_ && HZ_.start ? `; earliest approval in this release ${esc(HZ_.start)}` : ""}`}</dd>
+      <dt>Reporting date</dt><dd>${esc(C.as_of)}: statuses, charge-offs and payoffs are observed through this date${HZF && HZ_.end !== C.as_of ? `, not as of ${esc(HZ_.end)}` : ""}</dd>
+      <dt>Loans in the analysis</dt><dd>${int(P.identity.in_horizon)} of the lender's ${int(P.identity.eligible)} eligible loans</dd>
+      <dt>Excluded: no readable ApprovalDate</dt><dd>${HZF ? `${int(ex.lender.loans)} lender loan(s), ${exact(ex.lender.orig) || "$0"}; ${int(ex.benchmark.loans)} SBA benchmark loan(s), ${exact(ex.benchmark.orig) || "$0"}` : "none (Full history keeps every record)"}. ${esc(ex.rule)}</dd>
+      <dt>Approved in the window, never disbursed</dt><dd>${un.error ? esc(un.error) : `${int(un.loans)} loan(s), ${exact(un.orig) || "$0"} approved${Object.keys(un.by_status || {}).length ? " (" + Object.entries(un.by_status).map(([k, v]) => `${esc(k)} ${int(v)}`).join(", ") + ")" : ""}. ${esc(un.rule || "")}`}</dd>`;
+    if (HZF && H.benchmark) html += `<dt>SBA benchmark industries</dt><dd>${int(H.benchmark.industries_in_horizon)} industries of the lender within the window (all history: ${int(H.benchmark.industries_all_history)}). ${esc(H.benchmark.rule)}</dd>`;
+    html += "</dl>";
+    if (HZF && H.coverage) {
+      const part = H.coverage.vintages.filter((v) => v.partial);
+      html += `<p class="fine">${esc(H.coverage.rule)} ${part.length ? `Partial vintages: ${part.map((v) => `${esc(String(v.vintage))} (${pct(v.coverage)})`).join(", ")}.` : "No partial vintage."} See Portfolio Analysis, Vintages.</p>`;
+    }
+    el.innerHTML = html;
+  }
+  function dqPanel() {
+    const el = document.getElementById("dq"), D = P.data_quality;
+    if (!D) { el.innerHTML = '<p class="muted">Not stored with this saved analysis (saved before the data-quality controls). Open the analysis again from New analysis to see the current classification; the saved figures are unchanged.</p>'; return; }
+    if (D.error) { el.innerHTML = `<p class="warn">The data-quality classification could not be produced: ${esc(D.error)}. No figure on this dashboard depends on it.</p>`; return; }
+    document.getElementById("dq-sub").textContent = `release ${D.as_of} · ${D.version}`;
+    const S = D.scopes, SC = ["release", "lender", "selected"];
+    const amt = (v) => exact(v) || "$0";
+    const scopeHead = ["", "Release-wide", "This lender", "Selected analysis population"];
+    const scopes = ttable(scopeHead, [
+      ["Population", ...SC.map((k) => esc(S[k].label))],
+      ["Eligible loans", ...SC.map((k) => int(S[k].eligible))],
+      ["Exception flags (category memberships)", ...SC.map((k) => int(S[k].flags))],
+      ["Unique loans with an exception", ...SC.map((k) => int(S[k].unique_loans))],
+      ["Original amount of those loans (GrossApproval, once per loan)", ...SC.map((k) => amt(S[k].unique_orig))],
+      ["Loans in more than one category", ...SC.map((k) => int(S[k].loans_in_several_categories))],
+    ], [1, 2, 3]);
+    const cats = ttable(["Category", "Rule", "Release-wide loans", "Release-wide original $", "This lender loans", "This lender original $", "Reporting impact", "Treatment"],
+      D.categories.map((c) => { const r = S.release.categories[c.code], l = S.lender.categories[c.code];
+        return [`<strong>${c.code}.</strong> ${esc(c.title)}`, esc(c.rule), int(r.loans), amt(r.orig), int(l.loans), amt(l.orig), esc(c.impact), esc(c.treatment)]; }), [2, 3, 4, 5]);
+    const ov = (k) => S[k].overlaps.length ? S[k].overlaps.map((o) => `${o.loans} loan(s) in ${esc(o.categories)}`).join("; ") : "none";
+    const CL = D.classification, cl = (x, name) => [name, int(x.loans), int(x.status_defaulted), int(x.date_defaulted), int(x.default_discrepancy), int(x.any_discrepancy), pct(x.status_cum_def), pct(x.date_cum_def)];
+    const rf = CL.release.fy2000, lf = CL.lender.fy2000;
+    const sentence = (x, who) => `${who}, loans approved FY2000 onward (the benchmark basis): <strong>${int(x.default_discrepancy)}</strong> default classification discrepanc${x.default_discrepancy === 1 ? "y" : "ies"} (defaulted under one rule and not the other) and <strong>${int(x.any_discrepancy)}</strong> loan(s) with a default <em>or</em> outstanding classification discrepancy (the ${int(x.default_discrepancy)} plus ${int(x.any_discrepancy - x.default_discrepancy)} loan(s) whose outstanding classification alone differs, such as an active loan with a PaidInFullDate).`;
+    const clsTable = ttable(["Scope", "Loans", "Defaulted by status (bank)", "Defaulted by date (benchmark)", "Default discrepancies", "Default or outstanding discrepancies", "% Cum. Defaulted, status rule", "% Cum. Defaulted, date rule"],
+      [cl(rf, "Release-wide, FY2000 onward"), cl(CL.release.all, "Release-wide, all approval years"), cl(lf, "This lender, FY2000 onward"), cl(CL.lender.all, "This lender, all approval years")], [1, 2, 3, 4, 5, 6, 7]);
+    let cmp = '<p class="muted">No earlier release is available for comparison.</p>';
+    if (D.comparison) {
+      const X = D.comparison;
+      cmp = `<p class="fine">Aggregate counts ${esc(X.previous)} → ${esc(X.current)}. SBA FOIA publishes no loan identifier, so a change in a count is not evidence that an individual record was corrected. Earlier exceptions are <em>candidate-matched</em> on approval-time fields (${esc(X.basis)}); a matched loan that is no longer flagged is reported as "not flagged in the later release", never as resolved. A loan can also leave categories A or C only because the later reporting date has passed its date.</p>` +
+        ttable(["Category", `Loans ${esc(X.previous)}`, `Loans ${esc(X.current)}`, "Change in aggregate count", "Earlier exceptions candidate-matched", "of which still flagged", "of which not flagged later", "Earlier exceptions without a reliable match"],
+          D.categories.map((c) => { const x = X.categories[c.code]; return [`${c.code}. ${esc(c.title)}`, int(x.prev_loans), int(x.cur_loans), (x.change > 0 ? "+" : "") + int(x.change), int(x.prev_candidate_matched), int(x.prev_still_flagged), int(x.prev_not_flagged_later), int(x.prev_no_reliable_match)]; }), [1, 2, 3, 4, 5, 6, 7]);
+    }
+    const F = ["ApprovalDate", "FirstDisbursementDate", "LoanStatus", "PaidInFullDate", "ChargeOffDate", "GrossApproval"];
+    const ev = D.evidence.length ? ttable(["Loan reference", "Source (file, CSV line)", "Categories", ...F, "Effect in this analysis"],
+      D.evidence.map((e) => [esc(e.ref), esc(e.source), esc(e.categories.join(", ")), ...F.map((k) => esc(e.published[k] || "")), esc(e.effect)]), []) :
+      '<p class="muted">This lender has no loan in any exception category.</p>';
+    el.innerHTML =
+      `<p class="fine">No source record is corrected, overwritten or removed. Records dated after the reporting date keep their published dates and stay in every total and status-based rate; they are placed in Date exceptions rows and columns instead of a year, and excluded from the average loan age. Dates and amounts below are the published text of the SBA files. A loan can fall in several categories, so flags, unique loans and their original amount are shown separately. The selected analysis population is ${HZF ? "this lender's loans approved in the selected period" : "this lender's full history, so it equals \"This lender\""}.</p>` +
+      `<div class="pscroll">${scopes}</div>` + `<h3>Categories</h3>` + `<div class="pscroll">${cats}</div>` +
+      `<p class="fine">Loans in more than one category: release-wide ${ov("release")}; this lender ${ov("lender")}.</p>` +
+      (D.loan_age ? `<h3>Average loan age basis</h3><p class="fine">${esc(D.loan_age.rule)}</p>` + ttable(["Active loans", "With a valid age", "of which 0 months (valid)", ...Object.keys(D.loan_age.excluded).map((k) => "Excluded: " + esc(k))],
+        [[int(D.loan_age.active_loans), int(D.loan_age.valid), int(D.loan_age.valid_zero_months), ...Object.values(D.loan_age.excluded).map(int)]], [0, 1, 2, 3, 4, 5]) : "") +
+      `<h3>Default and outstanding classification</h3><p class="fine">The bank's figures classify loans by LoanStatus (FalconBridge template Lookup); the SBA benchmark classifies by ChargeOffDate and PaidInFullDate (FalconBridge's Orig_v2). Both definitions are kept unchanged. % Cum. Defaulted is <strong>amount-based</strong>: original GrossApproval of defaulted loans ÷ original GrossApproval of all loans.</p>` +
+      `<ul class="disc"><li>${sentence(rf, "Release-wide")}</li><li>${sentence(lf, "This lender")}</li></ul>` + clsTable +
+      `<h3>Release comparison</h3>` + cmp +
+      `<h3>This lender's loans with an exception</h3><p class="fine">${int(D.evidence.length)} loan(s). Source files: ${D.files.map((f) => esc(f.name) + " (SHA-256 " + esc(f.sha256.slice(0, 12)) + "…)").join("; ")}.</p>` +
+      (D.evidence.length ? '<p><button type="button" id="dq-csv">Download these loans (CSV)</button></p>' : "") + `<div class="pscroll">${ev}</div>`;
+    const b = document.getElementById("dq-csv");
+    if (b) b.addEventListener("click", () => {
+      const cols = ["ref", "file", "line", "categories", "fy2000", ...Object.keys(D.evidence[0].published), "effect"];
+      const q = (v) => '"' + String(v).replace(/"/g, '""') + '"';
+      const lines = [cols.map(q).join(",")].concat(D.evidence.map((e) => cols.map((c) => q(c in e.published ? e.published[c] : c === "categories" ? e.categories.join(" ") : e[c])).join(",")));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], {type: "text/csv"}));
+      a.download = `data_quality_${C.bank_name.replace(/[^A-Za-z0-9]+/g, "_")}_${D.as_of}.csv`;
+      a.click();
+    });
   }
   function supplementary() {
     const vt = B.full.total.vintage.filter((r) => r.loans > 0), notes = [];
@@ -597,4 +787,5 @@
   render();
 })();
 </script>
+{% endif %}
 {% endblock %}

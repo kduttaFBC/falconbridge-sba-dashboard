@@ -29,10 +29,47 @@ def environment():
             "processing": "processed on this computer only", "generation": "web application (local)"}
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"] + [
     h.strip() for h in os.environ.get("FBX_ALLOWED_HOSTS", "").split(",") if h.strip()]   # e.g. the Render hostname
-JOB_TIMEOUT = int(os.environ.get("FBX_JOB_TIMEOUT", "300"))   # seconds; a generation is stopped after this
+JOB_TIMEOUT = int(os.environ.get("FBX_JOB_TIMEOUT", "300"))
+# rc1: lenders whose raw loan rows the web process keeps in memory (about 0.3-0.4 GiB each for the largest lenders).
+# 1 bounds the web process; a lender's rows are read again when needed (no result changes). Was 4.
+BANK_CACHE = int(os.environ.get("FBX_BANK_CACHE", "1"))   # seconds; a generation is stopped after this
 
 # Validated deliverables and client files: the app never writes inside these folders.
 PROTECTED_DIRS = [PROJECT_ROOT / d for d in ("output", "baseline", "reference", "source_data", "foia_processing")]
+
+
+# Operational and preview application data (saved analyses, jobs, audit log). Automated tests must never write here.
+# FBX_OPERATIONAL_APP_DATA adds further folders (os.pathsep-separated), e.g. another checkout's app_data.
+OPERATIONAL_APP_DATA = [(PROJECT_ROOT / "app_data").resolve()] + [
+    Path(p).resolve() for p in os.environ.get("FBX_OPERATIONAL_APP_DATA", "").split(os.pathsep) if p.strip()]
+
+
+class TestIsolationError(RuntimeError):
+    """Raised when automated tests would use operational or preview application data."""
+
+
+def under_test():
+    import sys
+    return os.environ.get("FBX_TEST_ISOLATION") == "1" or "pytest" in sys.modules
+
+
+def check_test_isolation(app_data=None):
+    """Under automated tests the application data folder must be a temporary folder (inside the system temp
+    directory) and must not be, contain or sit inside any operational folder. Enforced when this module is imported,
+    so no test can save, generate or audit into real data, whatever FBX_APP_DATA the shell passes in."""
+    import tempfile
+    d = Path(app_data or APP_DATA_DIR).resolve()
+    tmp = Path(tempfile.gettempdir()).resolve()
+    if tmp not in d.parents:
+        raise TestIsolationError(f"Automated tests must use a temporary application data folder; {d} is not inside "
+                                 f"{tmp}. Refusing to run (tests/conftest.py sets one).")
+    for op in OPERATIONAL_APP_DATA:
+        if d == op or op in d.parents or d in op.parents:
+            raise TestIsolationError(f"Automated tests must not use operational application data {op} ({d}).")
+
+
+if under_test():
+    check_test_isolation()
 
 
 def check_app_data_location():

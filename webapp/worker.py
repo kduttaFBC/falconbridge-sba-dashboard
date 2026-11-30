@@ -31,22 +31,61 @@ def generate_job(p, job_dir, log):
         if v)
     threshold = p.get("threshold") or GB.GC.BENCHMARK_STANDARD_MIN
     inputs += f"; threshold={threshold}"
-    out, info = GB.generate(p["period"], sel, job_dir, inputs, log, threshold=threshold)
+    # Step 6: the horizon selected on the dashboard. A job without one is Full history by its own record (jobs created
+    # before Step 6, or from a Full-history page); a job with one can never produce a Full-history workbook.
+    hsel = p.get("horizon") or {"kind": "full"}
+    if hsel["kind"] != "full":
+        inputs += f"; horizon={hsel['kind']}" + (f" {hsel['start']}..{hsel['end']}" if hsel["kind"] == "custom" else "")
+    out, info = GB.generate(p["period"], sel, job_dir, inputs, log, threshold=threshold,
+                            horizon={k: hsel.get(k) for k in ("kind", "start", "end")})
     checks, gi, n_val, sha = GB.post_checks(out)
     wb_t, n_ta, titles = gi.pop("_threshold"), gi.pop("_threshold_checks"), gi.pop("_titles")
+    hs_ = gi.pop("_horizon_sheet")
+    hz = info["horizon"]
+    problems = horizon_mismatch(hsel, hz, gi, hs_)
+    if problems:                                          # never deliver a workbook for another population
+        raise SystemExit("Not generated: the workbook's analysis horizon does not match the selected horizon ("
+                         + "; ".join(problems) + "). No workbook was delivered.")
     ext = info["extract"]
     executed = [
         ("Lender identity resolved by the generator's rules", True, RESOLUTION_LABEL(sel)),
         ("Single SBA AsOfDate for the lender's records equals the selected period", True, str(info["as_of"])),
         ("Every benchmark loan carries the same AsOfDate (checked by the generator)", True, str(info["as_of"])),
-        ("Eligible loans written to the FOIA sheet", True, f"{len(ext['rows']):,} of {ext['total_records']:,} records"),
+        ("Eligible loans written to the FOIA sheet", True, f"{info['rows']:,} of {ext['total_records']:,} records"
+         + (f" ({len(ext['rows']):,} eligible; {info['rows']:,} approved {hz['start']} to {hz['end']})"
+            if hz["filter"] else "")),
+        ("Workbook analysis horizon equals the selected horizon (Generation_Info"
+         + (", Analysis_Horizon sheet)" if hz["filter"] else ")"), True,
+         f"{hz['label']}: approved {hz['start'] or 'first record'} to {hz['end']}; performance through {hz['as_of']}"),
         ("Workbook threshold equals the selected threshold (Threshold_Analysis!B3, group headings)",
          wb_t == threshold and all(B_LABEL(threshold) in t for t in titles),
          f"${wb_t:,}; " + " | ".join(titles)),
     ] + [(c, ok, detail) for c, ok, detail in checks]
-    return {"file": out.name, "sha256": sha, "size": out.stat().st_size, "checks": executed, "threshold": threshold,
+    return {"file": out.name, "sha256": sha, "horizon": hz, "size": out.stat().st_size, "checks": executed, "threshold": threshold,
             "validation_sheet_checks": n_val, "threshold_sheet_checks": n_ta, "generation_info": list(gi.items()),
             "selection": {k: sel[k] for k in ("bank_name", "bank_state", "cert", "location_ids", "status")}}
+
+
+def horizon_mismatch(requested, hz, gi, sheet):
+    """Every place the workbook records its horizon must agree with the request (and, for a job submitted from the
+    dashboard, with the window the server resolved at submission). Returns the disagreements."""
+    out = []
+    if hz["kind"] != requested["kind"]:
+        out.append(f"kind {hz['kind']} instead of {requested['kind']}")
+    exp = requested.get("resolved")
+    if exp and (hz["start"], hz["end"], hz["as_of"]) != (exp.get("start"), exp["end"], exp["as_of"]) and hz["filter"]:
+        out.append(f"window {hz['start']}..{hz['end']} instead of {exp.get('start')}..{exp['end']}")
+    if gi.get("Analysis horizon: kind") != requested["kind"]:
+        out.append(f"Generation_Info kind {gi.get('Analysis horizon: kind')!r}")
+    if hz["filter"]:
+        if not sheet:
+            out.append("Analysis_Horizon sheet missing")
+        elif (sheet["kind"], sheet["start"], sheet["end"], sheet["as_of"]) != (hz["kind"], hz["start"], hz["end"],
+                                                                              hz["as_of"]):
+            out.append(f"Analysis_Horizon sheet {sheet}")
+    elif sheet:
+        out.append("an Analysis_Horizon sheet in a Full-history workbook")
+    return out
 
 
 def _write(path, text):

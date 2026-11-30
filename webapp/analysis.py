@@ -6,16 +6,18 @@ import threading
 from collections import OrderedDict
 
 from . import generator_bridge as GB
+from . import settings
 from . import insights as IN
 from . import lending_activity as LA
 from . import source_notes as SN
 from . import static_pool as SP
 
-B, TA, C, S = GB.B, GB.TA, GB.GC, GB.S
+B, TA, C, S, DQ, HZ = GB.B, GB.TA, GB.GC, GB.S, GB.DQ, GB.HZ
 _lock = threading.Lock()
 _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), OrderedDict()
+_dq_cache = {}
 _status_map = None
-CALC_VERSION = "dashboard-1.0 / " + GB.GENERATOR_VERSION
+CALC_VERSION = "dashboard-1.3 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6)
 
 
 def _lru(cache, key, make, size):
@@ -96,13 +98,28 @@ def bank_data(period, sel):
         if unknown:
             raise GB.SourceError(f"LoanStatus values {unknown} are not in the template's Lookup table.")
         return ext, lists
-    return _lru(_bank_cache, key, make, 4)
+    return _lru(_bank_cache, key, make, settings.BANK_CACHE)   # rc1: 1 by default (bounded web memory)
 
 
-def bench_data(period, threshold):
+def bench_data(period, threshold, h=None):
+    """Benchmark grouping at a threshold; with a filtering horizon, only SBA loans approved in its window (Step 4)."""
     folder = GB.periods()[period]
-    return _lru(_bench_cache, (period, threshold), lambda: B.aggregate(folder, progress=lambda *_: None,
-                                                                         threshold=threshold), 3)
+    window = HZ.ordinal_window(h) if h else None
+
+    def make():                    # H1: loans without a readable ApprovalDate are outside every window (disclosed)
+        return B.aggregate(folder, progress=lambda *_: None, threshold=threshold, window=window)
+    return _lru(_bench_cache, (period, threshold) + (HZ.key(h) if window else ()), make, 3)
+
+
+def horizon(period, kind="full", start=None, end=None):
+    """The resolved analysis horizon of a release (reporting date = the release AsOfDate, never the system date)."""
+    return HZ.resolve(kind, GB.period_date(period), start, end,
+                      earliest=_date_or_none(dq_release(period).get("earliest_approval")))
+
+
+def _date_or_none(t):
+    from datetime import date
+    return date.fromisoformat(t) if t else None
 
 
 def parse_threshold(text):
@@ -122,39 +139,50 @@ def _jsonable(m):
     return {k: (None if v == "" else v) for k, v in m.items()}
 
 
-def compute(period, sel, threshold):
-    key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold)
+def compute(period, sel, threshold, h=None):
+    """Dashboard payload. h = a resolved analysis horizon (horizon()); None = Full available history (no filter)."""
     with _lock:
-        return _lru(_result_cache, key, lambda: _compute(period, sel, threshold), 8)
+        h = h or horizon(period)
+        key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold) + HZ.key(h)
+        return _lru(_result_cache, key, lambda: _compute(period, sel, threshold, h), 8)
 
 
-def _compute(period, sel, threshold):
-    ext, lists = bank_data(period, sel)
-    rows = ext["rows"]
-    as_of = S.snapshot_as_of(lists["as_of_values"], GB.period_date(period))
-    bdata = bench_data(period, threshold)
+def _compute(period, sel, threshold, horz):
+    ext, lists_all = bank_data(period, sel)
+    rows_all = ext["rows"]
+    as_of = S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
+    rows, excluded = HZ.select_disclosed(rows_all, horz)   # approval-date cohort (Full history: every row, unchanged)
+    if not rows:
+        return empty_payload(period, sel, threshold, horz, as_of, ext, excluded)
+    lists = S.build_lists(rows) if horz["filter"] else lists_all
+    bdata = bench_data(period, threshold, horz)
     sector_labels = [s[0] for s in lists["sectors"]] + ([C.NA_SECTOR] if lists["na"] else [])
     subprograms = [s[0] for s in lists["subprograms"]]
-    v0, v1 = lists["vintages"][0], lists["vintages"][-1]
-    years = list(range(min(1991, v0), max(2026, v1) + 1))
+    # F4: vintage years run through the reporting year; loans disbursed after the AsOfDate are Date exceptions
+    valid_v = [y for y in lists["vintages"] if y <= as_of.year]
+    years = list(range(min([1991] + valid_v), max(2026, as_of.year) + 1))
     res = TA.compute(rows, status_map(), as_of, threshold, years, sector_labels, subprograms)
-    tabs = B.tables(bdata, sector_labels)
-    bench = TA.benchmark_view(tabs, sector_labels)
+    tabs = B.tables(bdata, sector_labels, as_of.year)
+    bench = TA.benchmark_view(tabs, sector_labels, as_of.year)
     blocks = res["blocks"]
 
     def block(h, g):
         b = blocks[(h, g)]
         return {"total": _jsonable(b[("total", "TOTAL")]),
                 "vintage": [dict(year=y, **_jsonable(b[("v", y)])) for y in years],
+                "date_exceptions": _jsonable(b[("v", TA.DX)]),
                 "industry": [dict(name=s, **_jsonable(b[("i", s)])) for s in sector_labels],
                 "subprogram": [dict(name=s, **_jsonable(b[("s", s)])) for s in subprograms]}
 
     bank = {h: {g: block(h, g) for g, _ in TA.GROUPS} for h, _ in TA.HISTORIES}
     chg = {g: {"years": [{"year": y, "loans": v[0], "amount": v[1]} for y, v in d["years"].items()],
-               "undated": d["undated"]} for g, d in res["chgoff_by_year"].items()}
+               "undated": d["undated"],
+               "date_exceptions": {"loans": d["date_exceptions"][0], "amount": d["date_exceptions"][1]}}
+           for g, d in res["chgoff_by_year"].items()}
     status = {g: [{"status": s, "loans": v[0], "orig": v[1]} for s, v in d.items()] for g, d in res["status"].items()}
     benchmark = {k: {"name": v["name"], "total": _jsonable(v["total"]),
                      "vintage": [dict(year=y, **_jsonable(m)) for y, m in v["vintage"].items()],
+                     "date_exceptions": _jsonable(v["date_exceptions"]),
                      "sector": [dict(name=s, **_jsonable(m)) for s, m in v["sector"].items()]}
                  for k, v in bench.items()}
     # display-only arrangements, computed here so the browser does no arithmetic: industry share of the bank's
@@ -212,12 +240,13 @@ def _compute(period, sel, threshold):
     gaps = {k.split(": ", 1)[1]: v for k, v in bdata["counts"].items() if k.startswith("definition gap")}
     folder = GB.periods()[period]
     payload = {
-        "criteria": {"period": period, "as_of": as_of.isoformat(), "bank_name": sel["bank_name"],
+        "criteria": {"period": period, "as_of": as_of.isoformat(), "horizon": horz, "bank_name": sel["bank_name"],
                      "bank_state": sel["bank_state"], "cert": sel["cert"], "location_ids": sel["location_ids"],
                      "status": sel["status"], "threshold": threshold, "threshold_label": B.threshold_label(threshold),
                      "default_threshold": threshold == C.BENCHMARK_STANDARD_MIN},
         "identity": {"resolution": GB.RESOLUTION_TEXT[sel["status"]], "selected": sel["selected"],
-                     "excluded": sel["excluded"], "records": ext["total_records"], "eligible": len(rows),
+                     "excluded": sel["excluded"], "records": ext["total_records"], "eligible": len(rows_all),
+                     "in_horizon": len(rows),
                      "excluded_counts": ext["excluded"]},
         "bank": bank, "chgoff_by_year": chg, "status": status, "benchmark": benchmark,
         "concentration": concentration, "comparison": comparison, "industry_comparison": industry_cmp,
@@ -227,17 +256,99 @@ def _compute(period, sel, threshold):
                                  "industries": len(sector_labels), "definition_gaps": gaps},
         "release": {"folder": str(folder), "files": bdata["files"]},
         "calculation_version": CALC_VERSION,
+        "versions": current_versions(),
     }
-    payload["seasoning"] = seasoning(payload, as_of.year)
+    payload["seasoning"] = seasoning(payload, as_of.year, horz)
     payload["partial_year"] = partial_year(as_of)
     payload["static_pool"] = static_pool(rows, sector_labels, as_of, payload)
     payload["activity"] = LA.compute(rows, status_map(), as_of)        # Phase 1 lending activity (lending_activity.py)
     payload["source_notes"] = SN.for_bank(period, sel["cert"], payload)
     payload["insights"] = IN.build(payload)          # presentation rules over the figures above
+    payload["data_quality"] = data_quality(period, sel, rows_all, as_of, horz, rows)    # disclosure (data_quality.py)
+    payload["horizon_disclosure"] = horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of,
+                                                       len(sector_labels))
     return payload
 
 
-def seasoning(p, year):
+def horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of, n_industries):
+    """Step 5 disclosures of the analysis horizon, from the generator's horizon_report module (Step 6), so the
+    workbook's Analysis_Horizon sheet and the dashboard share one implementation."""
+    try:
+        und = DQ.undisbursed_in_window(dq_release(period), sel, horz)
+    except Exception as e:                                     # noqa: BLE001 - shown, never hidden
+        und = {"error": f"{type(e).__name__}: {e}"}
+    return GB.HR.disclosure(horz, rows_all, rows, excluded, bdata, n_industries, as_of, und)
+
+
+def current_versions():
+    """Version identifiers of the running application (recorded in every payload; compared on reopening a saved
+    analysis - a difference is shown, the saved figures are never recalculated)."""
+    return {"generator": GB.GENERATOR_VERSION, "financial_methodology": C.FINANCIAL_METHODOLOGY,
+            "workbook_layout": C.WORKBOOK_LAYOUT, "validation_methodology": C.VALIDATION_METHODOLOGY,
+            "data_quality_classification": DQ.DQ_VERSION, "dashboard": CALC_VERSION.split(" / ")[0],
+            "horizon_methodology": HZ.METHODOLOGY}
+
+
+def empty_payload(period, sel, threshold, h, as_of, ext, excluded=None):
+    """No eligible loan of the lender was approved in the horizon: no financial figure is produced (never 0%)."""
+    return {"empty": True, "message": f"No loans of {sel['bank_name']} were approved in the selected period "
+                                      f"({h['start']} to {h['end']}).",
+            "criteria": {"period": period, "as_of": as_of.isoformat(), "horizon": h, "bank_name": sel["bank_name"],
+                         "bank_state": sel["bank_state"], "cert": sel["cert"], "location_ids": sel["location_ids"],
+                         "status": sel["status"], "threshold": threshold},
+            "identity": {"records": ext["total_records"], "eligible": len(ext["rows"]), "in_horizon": 0},
+            "horizon_disclosure": {"excluded": {"lender": excluded or {"loans": 0, "orig": 0.0},
+                                                "rule": HZ.RULES["missing_approval_date"]},
+                                   "undisbursed": DQ.undisbursed_in_window(dq_release(period), sel, h)},
+            "calculation_version": CALC_VERSION}
+
+
+def dq_release(period):
+    """Release-wide data-quality exceptions (generator's data_quality module; cached on disk and here)."""
+    if period not in _dq_cache:
+        folder = GB.periods()[period]
+        as_of = S.snapshot_as_of(S.lender_directory(folder, progress=lambda *_: None)[1], GB.period_date(period))
+        _dq_cache[period] = DQ.release_exceptions(folder, as_of, status_map(), progress=lambda *_: None)
+    return _dq_cache[period]
+
+
+def data_quality(period, sel, rows, as_of, h=None, selected_rows=None):
+    """Data-quality section: release-wide, lender and selected-population scopes, loan-level evidence, and the
+    comparison with the previous available release. Classification and disclosure only: no figure above depends on
+    it. A failure is reported in the section itself, never hidden."""
+    try:
+        rel = dq_release(period)
+        earlier = sorted(p for p in GB.periods() if p < period)
+        comparison = None
+        if earlier:
+            prev = earlier[-1]
+            comparison = DQ.compare_releases(GB.periods()[prev], dq_release(prev), GB.periods()[period], rel,
+                                             progress=lambda *_: None)
+        return DQ.section(rel, sel, rows, status_map(), comparison, horizon=h, selected_rows=selected_rows)
+    except Exception as e:                                     # noqa: BLE001 - shown on the panel
+        return {"version": DQ.DQ_VERSION, "error": f"{type(e).__name__}: {e}"}
+
+
+def horizon_bands(bands, horz, first_sba, bank_v, sba_v):
+    """Step 5 refinement: the portfolio-age bands for a selected horizon. Bands entirely before the window's first
+    approval year are folded into the earliest band that overlaps it (labelled "... or earlier" when it then holds any
+    loan disbursed before that year, e.g. disbursed before approval), band starts are clipped to that year, and bands
+    with no bank and no SBA loan are dropped. Full history never calls this."""
+    sy = max(int(horz["start"][:4]), first_sba)
+    kept = [b for b in bands if b[2] >= sy] or [bands[-1]]
+    out = []
+    for i, (label, lo, hi) in enumerate(kept):
+        clo = max(lo, sy)
+        lo = first_sba if i == 0 else lo                       # the earliest kept band absorbs every earlier vintage
+        earlier = any(r["loans"] for r in bank_v if lo <= r["year"] < clo) or any(
+            r["loans"] for y, r in sba_v.items() if lo <= y < clo)
+        star = "*" if label.endswith("*") else ""
+        span = f"{hi} or earlier" if earlier else (f"{clo}" if clo == hi else f"{clo}-{hi}")
+        out.append((f"Disbursed {span}{star}", lo, hi, span))
+    return out
+
+
+def seasoning(p, year, horz=None):
     """Portfolio age context for the headline comparison, from validated measures only: the bank's share of original
     amount by vintage (PerformanceSummary '% of Total Orig.' N on the vintage rows, full history) and the SBA
     benchmark's (Z on the vintage rows: Y / total of vintage rows 1999-2026), grouped into three disbursement-year
@@ -249,11 +360,15 @@ def seasoning(p, year):
     first_sba = min(sba_v)
     bands = [("Disbursed 2008 or earlier", first_sba, 2008), (f"Disbursed 2009-{year - 5}", 2009, year - 5),
              (f"Disbursed {year - 4}-{year}*", year - 4, year)]
+    filt = bool(horz and horz.get("filter"))
+    bands = horizon_bands(bands, horz, first_sba, bank_v, sba_v) if filt else [b + (None,) for b in bands]
     out = []
-    for label, lo, hi in bands:
+    for label, lo, hi, span in bands:
         b = [r for r in bank_v if lo <= r["year"] <= hi]
         s_ = [r for y, r in sba_v.items() if lo <= y <= hi]
-        out.append({"label": label, "from": lo, "to": hi,
+        if filt and not (sum(r["loans"] for r in b) or sum(r["loans"] for r in s_)):
+            continue                                           # nothing in the selected population: not described
+        out.append({"label": label, "from": lo, "to": hi, **({"span": span} if filt else {}),
                     "bank_loans": sum(r["loans"] for r in b), "bank_orig": sum(r["orig"] for r in b),
                     "bank_share": sum(r["orig"] for r in b) / total["orig"] if total["orig"] else "n/a",
                     "sba_loans": sum(r["loans"] for r in s_),
@@ -264,7 +379,7 @@ def seasoning(p, year):
              "small_sample": r["loans"] < IN.MIN_INDUSTRY_LOANS}
             for r in bank_v if r["loans"] and r["year"] in sba_v]
     above = p["bank"]["full"]["above"]["total"]
-    return {"bands": out, "recent_from": year - 4, "recent_to": year,
+    return {"bands": out, "recent_from": year - 4, "recent_to": year, **({"horizon": True} if filt else {}),
             "bank_pre_benchmark_loans": sum(r["loans"] for r in pre),
             "bank_pre_benchmark_share": sum(r["orig"] for r in pre) / total["orig"] if total["orig"] else "n/a",
             "first_benchmark_vintage": first_sba, "bank_age_months": total["age"],
@@ -297,3 +412,13 @@ def partial_year(as_of):
     return {"year": as_of.year, "through": f"{as_of:%B} {as_of.day}, {as_of.year}",
             "label": f"{as_of.year}*", "note": f"* {as_of.year} is a partial year: loans first disbursed through "
                                               f"{as_of:%B} {as_of.day}, {as_of.year}."}
+
+
+def criteria_only(period, sel, threshold, error):
+    """Page frame for a rejected horizon selection: the lender and release only, no financial figure (6A)."""
+    as_of = GB.period_date(period)
+    return {"empty": True, "message": error, "horizon_rejected": True,
+            "criteria": {"period": period, "as_of": as_of.isoformat(), "horizon": None, "bank_name": sel["bank_name"],
+                         "bank_state": sel["bank_state"], "cert": sel["cert"], "location_ids": sel["location_ids"],
+                         "status": sel["status"], "threshold": threshold},
+            "calculation_version": CALC_VERSION}

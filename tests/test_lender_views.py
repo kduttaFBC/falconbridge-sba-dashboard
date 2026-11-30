@@ -116,8 +116,18 @@ def test_every_finding_links_to_resolvable_evidence(saved):
     assert f'href="/analyses/{a["id"]}/executive"' in an             # navigation back to the executive summary
 
 
-def test_analyst_view_shows_periods_populations_denominators_and_status(saved):
+def test_analyst_view_shows_periods_populations_denominators_and_status(saved, monkeypatch):
+    from webapp import intel_adapter as IA
     a = saved["metro"]
+    vshort = IA._version_short(a["payload"]["calculation_version"])
+    assert vshort not in IA.VERIFIED_VERSIONS                 # stage1-1.6 is not registered automatically
+    from webapp import presentation as PR0
+    PR0._cache.clear()
+    assert "Reconciled to FalconBridge workbook" not in text_of(html(f"/analyses/{a['id']}/evidence"))
+    from collections import OrderedDict
+    from webapp import presentation as PR
+    monkeypatch.setattr(IA, "VERIFIED_VERSIONS", IA.VERIFIED_VERSIONS | {vshort})   # as if registered after review
+    monkeypatch.setattr(PR, "_cache", OrderedDict())        # evidence packs are cached per payload; rebuild them
     an = text_of(html(f"/analyses/{a['id']}/evidence"))
     for s in ("as of 2026-06-30", "Bank loans approved FY2000 onward", "All of the bank's loans in SBA FOIA data",
               "denominator: original gross approval amount of the population", "Reconciled to FalconBridge workbook",

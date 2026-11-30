@@ -9,8 +9,11 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from openpyxl.utils import get_column_letter
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ["FBX_APP_DATA"] = tempfile.mkdtemp(prefix="fbx_webapp_test_")
 from fastapi.testclient import TestClient   # noqa: E402
 
@@ -114,8 +117,12 @@ def selection_text(p):
             return str(b)
 
 
-GI_CHANGED = {"Generated (local time)", "Generator version", "Selection entered by analyst"}
-GI_ADDED = {"Original loan balance threshold", "Threshold_Analysis sheet"}
+GI_CHANGED = {"Generated (local time)", "Generator version", "Selection entered by analyst", "Validation"}
+GI_ADDED = {"Original loan balance threshold", "Threshold_Analysis sheet", "Workbook layout", "Data_Quality_Exceptions sheet",
+            "Financial methodology", "Validation methodology", "Data quality classification"}
+STEP3_SHEETS = ("PerformanceSummary", "ChargeOffsByVintage", "OrigAmt_ChgOffs_byNAICs&Vintage", "ChgOffs_byNAICs&ChgOffYr",
+                "CumPrepayments", "FOIA", "Status_by_Vintage", "Validation")
+VALIDATION_PART, DQ_PART = "xl/worksheets/sheet24.xml", "xl/worksheets/sheet26.xml"
 # Approved structural change (B1): one sheet appended after Validation; package parts that list the sheets or hold
 # the new sheet's styles change accordingly. Every pre-existing worksheet except Generation_Info stays byte-identical.
 PACKAGE_PARTS = {"docProps/core.xml", "[Content_Types].xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels",
@@ -130,6 +137,8 @@ D1_CELLS = {"DL2": "=IFERROR(BY2/AK2,0)", "DM2": "=IFERROR(BZ2/AL2,0)", "MV2": '
                    'FOIA!$AS:$AS,$A$1)',
             "FA2": "=SUM(FA4:FA1331)"}                    # D-1d (approved 2026-11-05): blank in the template
 D1_IDS = {"DO2": "D-1c", "DP2": "D-1c", "FA2": "D-1d"}
+GI_ADDED |= {"Analysis horizon", "Analysis horizon: kind", "Analysis horizon: approval window",   # Step 6: named,
+             "Analysis horizon: performance observed through (AsOfDate)", "Analysis horizon methodology"}   # no filter
 GI_ADDED |= {"Template corrections (FalconBridge template file unchanged)", f"Year-alignment check: {CHGOFFS}"} | {
     f"Template correction {D1_IDS.get(c, 'D-1')}: {CHGOFFS}!{c}" for c in D1_CELLS}
 
@@ -157,15 +166,49 @@ def generation_info(p):
     return [(a, b) for a, b in ws.iter_rows(min_row=3, max_col=2, values_only=True) if a]
 
 
+def sheet_parts(p):
+    with zipfile.ZipFile(p) as z:
+        wbx, rels = z.read("xl/workbook.xml").decode(), z.read("xl/_rels/workbook.xml.rels").decode()
+    out = {}
+    for name, rid in re.findall(r'<sheet [^>]*name="([^"]+)"[^>]*r:id="([^"]+)"', wbx):
+        t = (re.search(rf'<Relationship [^>]*Id="{rid}"[^>]*Target="([^"]+)"', rels) or
+             re.search(rf'<Relationship [^>]*Target="([^"]+)"[^>]*Id="{rid}"', rels)).group(1).lstrip("/")
+        out[name.replace("&amp;", "&")] = t if t.startswith("xl/") else "xl/" + t
+    return out
+
+
+def step3_violations(generated, validated):
+    """Every difference of the Step 3 sheets that is not an exact documented change (tests/step3_equivalence.py);
+    the approved D-1 template corrections are the validated baseline of their cells."""
+    import shutil
+    import tempfile as _t
+    from openpyxl import load_workbook
+    import step3_equivalence as S3
+    d = Path(_t.mkdtemp())
+    base = d / "validated_with_D1.xlsx"
+    wb = load_workbook(validated)
+    for cell, f in D1_CELLS.items():
+        wb[CHGOFFS][cell] = f
+    wb.save(base)
+    try:
+        return S3.violations(generated, base, f3_expected_cells)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def assert_equivalent(generated, validated):
-    """Documented differences only: the appended Threshold_Analysis sheet, the package parts that list it, appended
-    styles, and Generation_Info metadata (time, version, selection, two threshold rows)."""
+    """Documented differences only: the appended Threshold_Analysis and Data_Quality_Exceptions sheets, the package
+    parts that list them, appended styles, Generation_Info metadata, the approved D-1 corrections, F3, and the Step 3
+    F1 / F2 / F4 / F5 changes - each checked cell by cell (step3_violations)."""
     g, v = parts(generated), parts(validated)
-    assert sorted(g) == sorted(set(v) | {"xl/worksheets/sheet25.xml"})
+    sp = sheet_parts(generated)
+    assert sorted(g) == sorted(set(v) | {sp["Threshold_Analysis"], sp["Data_Quality_Exceptions"]})
     differing = [n for n in v if g[n] != v[n]]
-    assert set(differing) <= PACKAGE_PARTS | {"xl/worksheets/sheet23.xml", CHGOFFS_PART}, differing
-    if CHGOFFS_PART in differing:
-        assert_only_approved_chgoffs_changes(generated, validated)
+    allowed = PACKAGE_PARTS | {sp["Generation_Info"], sp["Benchmark_Notes"]} | {sp[n] for n in STEP3_SHEETS} | {
+        sp[n] for n in sp if n.startswith("Combined_Vintage")}
+    assert set(differing) <= allowed, sorted(set(differing) - allowed)
+    bad = step3_violations(generated, validated)
+    assert not bad, bad[:10]
     sg, sv = _style_lists(g["xl/styles.xml"]), _style_lists(v["xl/styles.xml"])
     for tag in sv:                                   # existing style ids keep their meaning: old lists are prefixes
         assert sg[tag][:len(sv[tag])] == sv[tag], tag
@@ -178,8 +221,74 @@ def assert_equivalent(generated, validated):
     assert dict(gi_g)["Selection entered by analyst"].startswith("web application (local):")
     from openpyxl import load_workbook
     names = load_workbook(generated, read_only=True).sheetnames
-    assert names == load_workbook(validated, read_only=True).sheetnames + ["Threshold_Analysis"]
+    assert names == load_workbook(validated, read_only=True).sheetnames + ["Threshold_Analysis", "Data_Quality_Exceptions"]
     return differing
+
+
+def assert_step3_checker_detects(generated, validated):
+    """Negative test: unauthorised edits inside the areas Step 3 is allowed to change are detected."""
+    import shutil
+    import tempfile as _t
+    from openpyxl import load_workbook
+    d = Path(_t.mkdtemp())
+    try:
+        for sheet, ref, value in (("PerformanceSummary", "K30", '=COUNTIFS(FOIA!$AO:$AO,$B30)'),       # criteria dropped
+                                  ("PerformanceSummary", "Q6", "=0"),                                    # F2 bypassed
+                                  ("ChargeOffsByVintage", "AQ10", "=0"),                                 # bucket zeroed
+                                  ("ChgOffs_byNAICs&ChgOffYr", "D4", "=1"),                              # year cell altered
+                                  ("OrigAmt_ChgOffs_byNAICs&Vintage", "DR5", "=1")):                     # undocumented cell
+            p = d / f"t_{sheet[:5]}_{ref}.xlsx"
+            wb = load_workbook(generated)
+            wb[sheet][ref] = value
+            wb.save(p)
+            found = step3_violations(p, validated)
+            assert any(x[0] == sheet for x in found), (sheet, ref, found[:3])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def f3_expected_cells(last):
+    """The documented F3 differences of the Validation sheet, cell by cell (stated here independently of the generator:
+    a wrong formula in the generator is a test failure, not a new expectation)."""
+    rng = lambda c: f"{c}6:{c}{last}"                                     # noqa: E731
+    cells = {"E3": "FAIL (every check not PASS)", "D3": f'=COUNTIF({rng("I")},"PASS")', "F3": "=B3-D3",
+             "G3": "of which calculation errors", "H3": f'=COUNTIF({rng("J")},"calculation error")',
+             "I3": "PASS + FAIL = Checks",
+             "J3": f'=IF(AND(D3+F3=B3,COUNTIF({rng("I")},"PASS")+COUNTIF({rng("I")},"FAIL")=B3),"RECONCILED","NOT RECONCILED")',
+             "A4": ("A check whose expected value or workbook value is an error, is missing, or cannot be evaluated is "
+                    "counted as FAIL; column J gives the reason."),
+             "J5": "Failure reason"}
+    for i in range(6, last + 1):
+        cells[f"H{i}"] = f'=IF(OR(ISERROR(F{i}),ISERROR(G{i})),"",IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),G{i}-F{i},""))'
+        cells[f"I{i}"] = (f'=IF(OR(ISERROR(F{i}),ISERROR(G{i})),"FAIL",IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),'
+                          f'IF(ABS(G{i}-F{i})<=1E-9*MAX(1,ABS(F{i})),"PASS","FAIL"),IF(G{i}&""=F{i}&"","PASS","FAIL")))')
+        cells[f"J{i}"] = (f'=IF(I{i}="PASS","",IF(OR(ISERROR(F{i}),ISERROR(G{i})),"calculation error",'
+                          f'IF(AND(G{i}&""="",F{i}&""<>""),"missing workbook value","value differs")))')
+    return cells
+
+
+def f3_violations(gen_ws, val_ws):
+    """Every cell of the generated Validation sheet that differs from the validated deliverable other than exactly as
+    documented in f3_expected_cells (any other cell, or a documented cell with a different value, is a violation)."""
+    last = gen_ws.max_row
+    expected = f3_expected_cells(last)
+    out = []
+    if gen_ws.max_row != val_ws.max_row:
+        out.append(("row count", gen_ws.max_row, val_ws.max_row))
+    for r in range(1, max(gen_ws.max_row, val_ws.max_row) + 1):
+        for c in range(1, max(gen_ws.max_column, val_ws.max_column, 10) + 1):
+            ref = f"{get_column_letter(c)}{r}"
+            g, v = gen_ws[ref].value, val_ws[ref].value
+            want = expected.get(ref, v)
+            if g != want:
+                out.append((ref, g, want))
+    return out
+
+
+def assert_only_f3_validation_changes(generated, validated):
+    from openpyxl import load_workbook
+    bad = f3_violations(load_workbook(generated)["Validation"], load_workbook(validated)["Validation"])
+    assert not bad, bad[:10]
 
 
 def generate_via_browser(name, state, cert="", threshold=""):
@@ -206,6 +315,8 @@ def test_end_to_end_generation_download_and_equivalence():
         out = settings.JOBS_DIR / job_id / job["result"]["file"]
         assert out.name == validated
         assert_equivalent(out, VALIDATED / validated)
+        if validated.startswith("FinWise"):
+            assert_step3_checker_detects(out, VALIDATED / validated)
     audit = [json.loads(x) for x in settings.AUDIT_LOG.read_text().splitlines()]
     assert {a["action"] for a in audit} >= {"submit", "generate", "download"}
 
@@ -790,3 +901,29 @@ def test_release_has_no_paid_in_full_dates_before_the_static_pool_cutoff():
     assert "the SBA FOIA data have no paid-in-full date before" in t and '"pif_dates_from": 2005' in t
     assert "is not reliable and should not be read from the curves" in t and "not reliable</span>" in t
     assert '"total_formula_missing": {"2025": "A83"}' in t and "has no formula in FalconBridge's original workbook" in t
+
+
+def test_equivalence_check_detects_unauthorised_changes_in_permitted_areas():
+    """Negative test of f3_violations: the exact documented F3 change passes; any other change - including one inside
+    the permitted rows 3-5 and columns H-J - is detected."""
+    from openpyxl import load_workbook
+    validated = load_workbook(VALIDATED / "FinWise_Bank_UT_20260630.xlsx")["Validation"]
+    gen_wb = load_workbook(VALIDATED / "FinWise_Bank_UT_20260630.xlsx")
+    gen = gen_wb["Validation"]
+    for ref, v in f3_expected_cells(gen.max_row).items():
+        gen[ref] = v
+    assert f3_violations(gen, validated) == []                       # exactly the documented differences
+    last = gen.max_row
+    tamper = [("I10", '="PASS"'),                                     # permitted column, unauthorised formula
+              ("J10", ""),                                            # permitted column, reason removed
+              ("F3", '=COUNTIF(I:I,"FAIL")'),                      # permitted summary row, old FAIL rule
+              ("H3", "=0"),                                           # error count suppressed
+              ("B10", "tampered label"),                              # outside the permitted area
+              (f"G{last}", 0)]                                        # a live workbook value
+    for ref, v in tamper:
+        before = gen[ref].value
+        gen[ref] = v
+        found = f3_violations(gen, validated)
+        assert [x for x in found if x[0] == ref], (ref, found[:3])
+        gen[ref] = before
+    assert f3_violations(gen, validated) == []

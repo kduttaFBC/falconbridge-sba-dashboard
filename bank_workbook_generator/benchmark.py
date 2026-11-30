@@ -32,7 +32,8 @@ COLS = [("H", "Loan Count (orig.)"), ("I", "Est Outstanding: loan count (no Paid
         ("W", "Total GrossApp of PIF Loans"), ("Z", "PURCH(NOT C/O): GrossApp of outstanding loans"),
         ("AA", "LIQUID: GrossApp of outstanding loans")]
 METRICS = [c for c, _ in COLS]
-CACHE_VERSION = 1
+CACHE_VERSION = 2          # 2: Date exceptions key for loans disbursed after the AsOfDate (F4)
+DX = "Date exceptions"
 
 
 def _num(s):
@@ -70,13 +71,14 @@ def population(folder, progress=print):
         return _POPULATIONS[key]
     progress("Reading the SBA benchmark population from the historical files (first use per release)...")
     pop = {"signature": sig, "files": [p.name for p in files], "industries": [], "ind": array("i"),
-           "year": array("h"), "gross": array("q"), "co": array("q"), "flags": array("b")}
+           "year": array("h"), "gross": array("q"), "co": array("q"), "flags": array("b"),
+           "appr": array("i")}                       # Step 4: ApprovalDate ordinal (0 = missing / unreadable)
     ind_ix = {}
     counts, as_of = defaultdict(int), defaultdict(int)
-    late = []
+    late, late_appr = [], []
     for path in files:
         f, rd, h = _reader(path)
-        ix = {k: h.index(k) for k in ("ApprovalFiscalYear", "LoanStatus", "FirstDisbursementDate", "GrossApproval",
+        ix = {k: h.index(k) for k in ("ApprovalFiscalYear", "ApprovalDate", "LoanStatus", "FirstDisbursementDate", "GrossApproval",
                                       "GrossChargeOffAmount", "TermInMonths", "NaicsDescription", "PaidInFullDate",
                                       "ChargeOffDate", "BankName", "BorrName", "AsOfDate")}
         with f:
@@ -99,15 +101,25 @@ def population(folder, progress=print):
                 term = _num(r[ix["TermInMonths"]]) or 0
                 desc = r[ix["NaicsDescription"]] or C.NA_SECTOR
                 chg, pif = bool(r[ix["ChargeOffDate"]].strip()), bool(r[ix["PaidInFullDate"]].strip())
+                aod = r[ix["AsOfDate"]].strip()
+                after = bool(aod) and fd > parse_date(aod)                 # F4: disbursed after the AsOfDate
                 if desc not in ind_ix:
                     ind_ix[desc] = len(pop["industries"])
                     pop["industries"].append(desc)
                 pop["ind"].append(ind_ix[desc])
+                try:
+                    ad = r[ix["ApprovalDate"]].strip()
+                    pop["appr"].append(parse_date(ad).toordinal() if ad else 0)
+                except (ValueError, TypeError, IndexError):
+                    pop["appr"].append(0)
+                if not pop["appr"][-1]:                     # H1: never placed in a date-filtered window
+                    counts["benchmark loans without a readable ApprovalDate"] += 1
+                    counts["original amount of benchmark loans without a readable ApprovalDate"] += g
                 pop["year"].append(fd.year)
                 pop["gross"].append(g)
                 pop["co"].append(co_amt)
                 pop["flags"].append((term > C.BENCHMARK_CRE_MIN_TERM) | chg << 1 | pif << 2
-                                    | (status == "PURCH(NOT C/O)") << 3 | (status == "LIQUID") << 4)
+                                    | (status == "PURCH(NOT C/O)") << 3 | (status == "LIQUID") << 4 | after << 5)
                 counts["loans in benchmark population"] += 1
                 as_of[r[ix["AsOfDate"]].strip()] += 1
                 if status == "CHGOFF" and not chg:
@@ -118,22 +130,27 @@ def population(folder, progress=print):
                     counts["definition gap: LoanStatus EXEMPT with PaidInFullDate (benchmark: not outstanding)"] += 1
                 if status == "P I F" and not pif:
                     counts["definition gap: LoanStatus P I F without PaidInFullDate (benchmark: outstanding)"] += 1
-                if fd.year > C.TEMPLATE_HIDDEN_TAB_LAST_YEAR:
+                if after:
                     late.append(f"{r[ix['BorrName']].strip()} ({r[ix['BankName']]}; FirstDisbursementDate {fd}; "
                                 f"{desc}; ${g:,})")
-    pop.update(counts=dict(counts), as_of_values=sorted(as_of), late_vintage_loans=late)
+                    late_appr.append(pop["appr"][-1])
+    pop.update(counts=dict(counts), as_of_values=sorted(as_of), late_vintage_loans=late, late_vintage_appr=late_appr)
     _POPULATIONS[key] = pop
     return pop
 
 
-def group(pop, threshold):
+def group(pop, threshold, window=None):
     """Grouped benchmark rows [desc, year, size, cre, *metrics] at a threshold, in the order of first occurrence (the
-    order aggregate() has always produced). Standard: above(GrossApproval, threshold); Small: the rest."""
+    order aggregate() has always produced). Standard: above(GrossApproval, threshold); Small: the rest.
+    window = (first, last) ApprovalDate ordinals of an analysis horizon (Step 4), or None for every loan."""
     agg = defaultdict(lambda: [0] * len(METRICS))
     names = pop["industries"]
-    for i, y, g, co_amt, fl in zip(pop["ind"], pop["year"], pop["gross"], pop["co"], pop["flags"]):
+    lo, hi = window if window else (None, None)
+    for i, y, g, co_amt, fl, ad in zip(pop["ind"], pop["year"], pop["gross"], pop["co"], pop["flags"], pop["appr"]):
+        if window and not (lo <= ad <= hi):
+            continue
         chg, pif = bool(fl & 2), bool(fl & 4)
-        v = agg[(names[i], y, "Standard" if g > threshold else "Small", "CRE" if fl & 1 else "Non-CRE")]
+        v = agg[(names[i], DX if fl & 32 else y, "Standard" if g > threshold else "Small", "CRE" if fl & 1 else "Non-CRE")]
         v[0] += 1; v[2] += chg; v[3] += g; v[5] += g if chg else 0; v[6] += co_amt; v[7] += g if pif else 0
         if not chg and not pif:
             v[1] += 1; v[4] += g
@@ -142,14 +159,14 @@ def group(pop, threshold):
     return [list(k) + v for k, v in agg.items()]
 
 
-def aggregate(folder, progress=print, threshold=None):
+def aggregate(folder, progress=print, threshold=None, window=None):
     """Grouped benchmark population of one release at a threshold (default C.BENCHMARK_STANDARD_MIN).
     The default threshold is cached in output/.cache exactly as before; other thresholds are grouped in memory."""
     t = C.BENCHMARK_STANDARD_MIN if threshold is None else int(threshold)
     files = source_files(folder)
     sig = [str(Path(folder).resolve())] + _files_signature(files)
     cache = C.CACHE_DIR / f"benchmark_{Path(folder).name}.json"
-    default = t == C.BENCHMARK_STANDARD_MIN
+    default = t == C.BENCHMARK_STANDARD_MIN and window is None
     if default and cache.exists():
         data = json.loads(cache.read_text())
         if data.get("signature") == sig and data.get("version") == CACHE_VERSION:
@@ -159,8 +176,12 @@ def aggregate(folder, progress=print, threshold=None):
         progress("Building SBA benchmark population from the historical files (first run per release, ~1 minute)...")
     pop = population(folder, progress)
     data = {"version": CACHE_VERSION, "signature": sig, "files": pop["files"], "counts": pop["counts"],
-            "as_of_values": pop["as_of_values"], "late_vintage_loans": pop["late_vintage_loans"],
-            "rows": group(pop, t)}
+            "as_of_values": pop["as_of_values"],
+            "late_vintage_loans": pop["late_vintage_loans"] if not window else   # Step 6: only those in the window
+            [t_ for t_, a in zip(pop["late_vintage_loans"], pop["late_vintage_appr"]) if window[0] <= a <= window[1]],
+            "rows": group(pop, t, window), "window": list(window) if window else None,
+            "missing_approval_dates": pop["counts"].get("benchmark loans without a readable ApprovalDate", 0),
+            "missing_approval_orig": pop["counts"].get("original amount of benchmark loans without a readable ApprovalDate", 0)}
     if default:
         C.CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(data))
@@ -168,7 +189,7 @@ def aggregate(folder, progress=print, threshold=None):
     return data
 
 
-def tables(data, sector_labels):
+def tables(data, sector_labels, last_year=None):
     """Combined_* tables for one lender: {suffix: {"vintage": {year: metrics}, "sector": {label: metrics}}}.
     Text matching is case-insensitive, as in Excel's SUMIFS / COUNTIF / MATCH."""
     lender = {s.casefold() for s in sector_labels}
@@ -179,7 +200,8 @@ def tables(data, sector_labels):
         desc, year, size, cre, vals = row[0], row[1], row[2], row[3], row[4:]
         k = desc.casefold()
         display.setdefault(k, desc)
-        years.add(year)
+        if year != DX:
+            years.add(year)
         for sfx, flt in GROUPS:
             if flt and (size, cre)[flt[0]] != flt[1]:
                 continue
@@ -189,12 +211,15 @@ def tables(data, sector_labels):
                     t[i] += x
     for s in sector_labels:                    # the lender's own labels are shown as written in its FOIA rows
         display[s.casefold()] = s
-    span = range(min(min(years), C.BENCHMARK_FIRST_VINTAGE), max(years) + 1)
+    # every template vintage row needs its key (INDEX/MATCH): run to the reporting year even when a date-filtered
+    # window has no SBA loan disbursed in the latest years (Step 6); Full history always has them, so it is unchanged
+    span = range(min(min(years), C.BENCHMARK_FIRST_VINTAGE),
+                 max(max(years), last_year or C.TEMPLATE_HIDDEN_TAB_LAST_YEAR) + 1)
     res = {}
     for sfx, _ in GROUPS:
         sec = out[sfx]["sector"]
         keys = sorted(set(sec) | lender, key=lambda k: display[k].casefold())
-        res[sfx] = {"vintage": {y: list(out[sfx]["vintage"].get(y, [0] * len(METRICS))) for y in span},
+        res[sfx] = {"vintage": {y: list(out[sfx]["vintage"].get(y, [0] * len(METRICS))) for y in list(span) + [DX]},
                     "sector": {display[k]: list(sec.get(k, [0] * len(METRICS))) for k in keys}}
     return res
 
@@ -328,8 +353,9 @@ def notes_rows(data, as_of, folder, sector_labels, flags, tabs):
         ("row", "Period labels", f"All five groups are labelled from this release's AsOfDate ({as_of:%m/%Y}). The "
          "FalconBridge references label three groups 'as of 3/2026' although their values reproduce exactly from "
          "6/2026 data.", ""),
-        ("row", "Loans disbursed after the template's last vintage row (2026)",
+        ("row", "Loans disbursed after the reporting date (Date exceptions row)",
          "; ".join(data["late_vintage_loans"]) or "none",
-         "Included in sector rows and row 6 (no year filter there); no vintage row." if data["late_vintage_loans"] else ""),
+         "Published dates kept; included in sector rows and row 6, and in the vintage block's Date exceptions row "
+         "(not in a year row)." if data["late_vintage_loans"] else ""),
     ]
     return rows

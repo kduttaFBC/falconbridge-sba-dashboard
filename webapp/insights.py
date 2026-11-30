@@ -79,13 +79,17 @@ def compare(bank, sba, measure):
 
 def sba_range_sentence(p):
     """Symmetric context: how much the benchmark's own % Cum. Defaulted varies by vintage (workbook vintage rows)."""
-    v = [r for r in p["benchmark"]["total"]["vintage"] if r["loans"] >= MIN_LOANS and _num(r["cum_def"])]
+    hz = p["criteria"].get("horizon") or {}
+    sy = int(hz["start"][:4]) if hz.get("filter") else 0          # a horizon: vintages from its first approval year
+    v = [r for r in p["benchmark"]["total"]["vintage"] if r["loans"] >= MIN_LOANS and _num(r["cum_def"])
+         and r["year"] >= sy]
     if len(v) < 2:
         return ""
     lo, hi = min(v, key=lambda r: r["cum_def"]), max(v, key=lambda r: r["cum_def"])
     return (f" Cumulative default rates depend on how long loans have been outstanding and on conditions in each "
             f"vintage: the SBA benchmark's own % Cum. Defaulted ranges from {pct(lo['cum_def'])} ({lo['year']} vintage) "
-            f"to {pct(hi['cum_def'])} ({hi['year']} vintage), among vintages with at least {MIN_LOANS} SBA loans.")
+            f"to {pct(hi['cum_def'])} ({hi['year']} vintage), among vintages with at least {MIN_LOANS} SBA loans"
+            + (f" from {sy} in the selected period." if sy else "."))
 
 
 def age_sentence(sz, partial=None):
@@ -103,6 +107,32 @@ def age_sentence(sz, partial=None):
     early = sz["bands"][0]
     txt += (f"; {pct(early['bank_share'])} of the bank's and {pct(early['sba_share'])} of the benchmark's in "
             f"{early['to']} or earlier")
+    if sz["bank_pre_benchmark_loans"]:
+        txt += (f"; {pct(sz['bank_pre_benchmark_share'])} of the bank's was disbursed before "
+                f"{sz['first_benchmark_vintage']}, which the benchmark does not cover")
+    return txt + "."
+
+
+def horizon_age_sentence(sz, partial=None):
+    """Step 5 refinement: portfolio age within a selected horizon. Only the bands that the selected lender and SBA
+    populations actually occupy are described (analysis.horizon_bands), most recent first."""
+    if not sz["vintages"]:
+        return age_sentence(sz, partial)
+    bands = [b for b in sz["bands"] if b["bank_loans"] or round(b["sba_share"] if _num(b["sba_share"]) else 0, 4)] or sz["bands"]
+
+    def span(b):
+        t = b["span"]
+        return t + (f" ({partial['year']} through {partial['through'].rsplit(',', 1)[0]})"
+                    if partial and b["to"] == partial["year"] else "")
+    if len(bands) == 1:
+        txt = (f"All of the bank's and the SBA benchmark's original gross amount in the selected period was disbursed "
+               f"in {span(bands[0])}")
+    else:
+        r = bands[-1]
+        txt = (f"{pct(r['bank_share'])} of the bank's original gross amount in the selected period was disbursed in "
+               f"{span(r)}, against {pct(r['sba_share'])} of the SBA benchmark's")
+        txt += "".join(f"; {pct(b['bank_share'])} of the bank's and {pct(b['sba_share'])} of the benchmark's in {span(b)}"
+                       for b in reversed(bands[:-1]))
     if sz["bank_pre_benchmark_loans"]:
         txt += (f"; {pct(sz['bank_pre_benchmark_share'])} of the bank's was disbursed before "
                 f"{sz['first_benchmark_vintage']}, which the benchmark does not cover")
@@ -135,6 +165,10 @@ def build(p):
     onward, the benchmark's population, and lead with % Cum. Defaulted."""
     c, B = p["criteria"], p["bank"]
     t_label = f"${c['threshold']:,}"
+    hz = c.get("horizon") or {}
+    filt = bool(hz.get("filter"))                 # Step 5: wording for a selected analysis horizon (Full history unchanged)
+    fy_start = max(hz.get("start") or "", "1999-10-01") if filt else None
+    period = f"Loans approved {hz.get('start')} to {hz.get('end')}; performance observed through {c['as_of']}." if filt else ""
     names = {"total": "all loans", "above": f"loans above {t_label}", "below": f"loans at or below {t_label}"}
     out = {"rules": RULES, "severity_note": SEVERITY_NOTE, "groups": {}}
     for g in ("total", "above", "below"):
@@ -152,10 +186,16 @@ def build(p):
         span = f"in {first}" if first == last else f"between {first} and {last}"
         headline = (f"{plural(t['loans'], 'SBA 7(a) loan')} originated, {money(t['orig'])} original gross amount, "
                     f"disbursed {span}" + ("" if g == "total" else f" ({names[g]})") + ".")
-        lines.append({"kind": "size", "label": "Portfolio", "text": headline + " Full history in SBA FOIA data."})
+        lines.append({"kind": "size", "label": "Portfolio", "text": headline + (
+            "" if filt and g == "total" else f" {period}" if filt else " Full history in SBA FOIA data.")})
+        if filt and g == "total":                 # concise: the full methodology disclosure is the notice above
+            lines.insert(0, {"kind": "limit", "label": "Analysis horizon", "text":
+                             f"{hz.get('label')}: loans approved {hz.get('start')} to {hz.get('end')}, performance "
+                             f"observed through {c['as_of']} (see the notice above)."})
         if g == "total" and p.get("seasoning"):
             sz = p["seasoning"]
-            lines.append({"kind": "age", "label": "Portfolio age", "text": age_sentence(sz, p.get("partial_year"))
+            lines.append({"kind": "age", "label": "Portfolio age", "text":
+                          (horizon_age_sentence if sz.get("horizon") else age_sentence)(sz, p.get("partial_year"))
                           + (f" Average age of estimated outstanding loans: {sz['bank_age_months']:.1f} months."
                              if _num(sz["bank_age_months"]) else "")
                           + (sba_range_sentence(p) if sz["vintages"] else "")})
@@ -183,18 +223,23 @@ def build(p):
         pre = t["loans"] - f["loans"]
         if not s["comparison"]:
             lines.append({"kind": "limit", "label": "SBA benchmark", "text":
-                          "Not comparable: the bank has no loans approved FY2000 or later, the period covered by the "
-                          "SBA benchmark."})
+                          ("Not comparable: the bank has no loans approved FY2000 or later, the period covered by the "
+                           "SBA benchmark.") if not filt else
+                          (f"Not comparable: none of the bank's loans in the selected period was approved on or after "
+                           f"{fy_start} (FY2000 onward), the period covered by the SBA benchmark.")})
         else:
             for key, label in (("cum_def", "% Cum. Defaulted"), ("severity", "% Loss Severity"),
                                ("cum_loss", "% Cum. Loss")):
                 word, text = compare(cm[key]["bank"], cm[key]["sba"], label)
                 comp.append({"measure": key, "label": label, "direction": word, "text": text,
                              "bank": cm[key]["bank"], "sba": cm[key]["sba"], "diff": cm[key]["diff"]})
-            basis = (f"bank loans approved FY2000 onward ({plural(f['loans'], 'loan')}"
+            basis = ((f"bank loans approved FY2000 onward ({plural(f['loans'], 'loan')}" if not filt else
+                      f"bank loans approved {fy_start} to {hz.get('end')} ({plural(f['loans'], 'loan')}")
                      + (f"; {plural(pre, 'earlier loan')} excluded" if pre else "") + ")")
             lines.append({"kind": "limit" if s["limited"] else "comparison", "label": "Versus SBA benchmark",
-                          "text": f"{comp[0]['text']} Basis: {basis}. Overall rates are not adjusted for differences "
+                          "text": f"{comp[0]['text']} Basis: {basis}"
+                          + ("; SBA loans approved in the same window, in the lender's industries within it" if filt else "")
+                          + ". Overall rates are not adjusted for differences "
                           "in portfolio age, loan size or industry mix; compare vintage by vintage before drawing "
                           "conclusions."
                           + (f" Limited data (fewer than {MIN_LOANS} loans): interpret with caution." if s["limited"]

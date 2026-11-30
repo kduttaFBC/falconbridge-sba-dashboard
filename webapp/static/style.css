@@ -148,3 +148,16 @@ ul.facts-list { padding-left: 18px; font-size: 13.5px; line-height: 1.5; margin-
 .sp-chip.on .sw { box-shadow: 0 0 0 1.5px #fff; }
 .tscroll { overflow-x: auto; } table.sp { font-size: 12px; } table.sp td, table.sp th { padding: 4px 7px; white-space: nowrap; }
 table.sp td:first-child, table.sp th:first-child { position: sticky; left: 0; background: var(--surface); }
+
+/* data quality panel (Methodology & Reports): wide loan-level table scrolls inside its card */
+.pscroll { overflow-x: auto; max-height: 520px; overflow-y: auto; }
+#dq h3 { font-size: 15px; margin: 18px 0 6px; }
+
+/* analysis horizon (Step 5) */
+.hbar { margin-top: 6px; } .hperiod { margin: 8px 0 4px; font-size: 14px; } .hnote { font-size: 13px; }
+#hcustom input[type=date] { padding: 4px 6px; } .badge-partial { font-size: 11px; color: var(--muted); }
+button[disabled], .button[disabled] { opacity: .45; cursor: not-allowed; }
+#hcustom { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: 6px; }
+#hcustom[hidden] { display: none; }
+#hcustom label.inline { display: inline-flex; align-items: center; gap: 4px; }
+.hbar .tform { align-items: center; } .hbar .tform input[type=date] { min-width: 0; width: auto; }

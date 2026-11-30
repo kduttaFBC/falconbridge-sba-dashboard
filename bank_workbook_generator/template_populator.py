@@ -21,6 +21,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import column_index_from_string as CI, get_column_letter as L
 
 import config as C
+import date_controls as DC
 import template_corrections
 
 PS_LAST_COL = CI("CE")
@@ -160,7 +161,8 @@ def rebuild_performance_summary(wb, lists, as_of, first_fy, log, bench=None):
         for col in ("X", "AJ", "AV", "BH", "BT"):
             ws[f"{col}3"] = "NOT AVAILABLE - pending FalconBridge benchmark methodology"
     q = (as_of.month - 1) // 3 + 1
-    ws["K3"] = f"FY{first_fy} - Q{q} {as_of.year} Originations (as of {as_of.month}/{as_of.year})"
+    ws["K3"] = (bench or {}).get("bank_period_label") or \
+        f"FY{first_fy} - Q{q} {as_of.year} Originations (as of {as_of.month}/{as_of.year})"   # Step 6: horizon label
     for col, f in ROW6.items():
         ws[f"{col}6"] = f
     ws["Q6"] = _remove_na(_text(ws["Q6"].value))                     # §5a Q6
@@ -168,10 +170,14 @@ def rebuild_performance_summary(wb, lists, as_of, first_fy, log, bench=None):
     # --- layout of the regenerated block
     nsub = len(lists["subprograms"])
     extra_sub = max(0, nsub - SUB_CAPACITY)
-    years = list(range(min(TEMPLATE_FIRST_YEAR, lists["vintages"][0]), max(TEMPLATE_LAST_YEAR, lists["vintages"][-1]) + 1))
+    # F4: vintage rows run through the reporting year (never past it); loans disbursed after the AsOfDate go to the
+    # separately labelled Date exceptions row that follows the last year row
+    valid = [y for y in lists["vintages"] if y <= as_of.year]
+    years = list(range(min([TEMPLATE_FIRST_YEAR] + valid), max(TEMPLATE_LAST_YEAR, as_of.year) + 1))
     r_vhdr = T_VINT_HDR + extra_sub
     year_row = {y: r_vhdr + 1 + i for i, y in enumerate(years)}
-    r_vtot = year_row[years[-1]] + 1
+    r_dx = year_row[years[-1]] + 1
+    r_vtot = r_dx + 1
     r_blank, r_foot, r_sec_hdr = r_vtot + 1, r_vtot + 2, r_vtot + 3
     sector_rows = lists["sectors"] + ([lists["na"]] if lists["na"] else [])
     sec_row = {name: r_sec_hdr + 1 + i for i, (name, _, _) in enumerate(sector_rows)}
@@ -211,6 +217,15 @@ def rebuild_performance_summary(wb, lists, as_of, first_fy, log, bench=None):
             f = t.formula_at(c, r)
             vals[c] = _remove_na(f) if _is_formula(f) else f
         t.write(ws, r, vals, cols_with_values=set())
+    # F4 Date exceptions row: the template's vintage-row formulas with "year of disbursement = row year" replaced by
+    # "disbursed after the AsOfDate"; every other column formula is the template's own
+    t = T[T_VINT_LAST]
+    vals = {1: DC.LABEL, 2: DC.ROW_LABEL}
+    for c in BANK_COLS:
+        f = t.formula_at(c, r_dx)
+        f = _remove_na(f) if _is_formula(f) else f
+        vals[c] = DC.exception_variant(f, DC.VINTAGE) if _is_formula(f) and DC.VINTAGE in f else f
+    t.write(ws, r_dx, vals, cols_with_values=set())
     # 2019-2026 totals row: original references to rows 49..56 re-pointed to the 2019..2026 rows
     mapping = {T_VTOT: r_vtot}
     for y in range(2019, 2027):
@@ -236,10 +251,11 @@ def rebuild_performance_summary(wb, lists, as_of, first_fy, log, bench=None):
     log(f"PerformanceSummary: {nsub} subprogram rows, {len(years)} vintage rows ({years[0]}-{years[-1]}), "
         f"{len(sector_rows)} sector rows (rows {r_sec_hdr + 1}-{last_row})")
     if bench:
-        _write_benchmark(ws, T, head, years, year_row, r_vhdr, r_vtot, r_sec_hdr, sec_row, bench, log)
-    return {"benchmark_rows": {"vintage_header": r_vhdr, "vintage_total_2019_2026": r_vtot, "sector_header": r_sec_hdr},
+        _write_benchmark(ws, T, head, years, year_row, r_vhdr, r_vtot, r_sec_hdr, sec_row, bench, log, r_dx)
+    return {"benchmark_rows": {"vintage_header": r_vhdr, "vintage_total_2019_2026": r_vtot, "sector_header": r_sec_hdr,
+                               "date_exceptions": r_dx},
             "sector_rows": sec_row, "years": years, "subprogram_rows": nsub, "last_row": last_row,
-            "year_rows": year_row, "vintage_total_row": r_vtot,
+            "year_rows": year_row, "vintage_total_row": r_vtot, "date_exception_row": r_dx,
             "subprogram_row_map": {lists["subprograms"][i][0]: T_SUB + i for i in range(nsub)}}
 
 
@@ -333,11 +349,14 @@ def _bench_formula(f, mapping):
     return remap_rows(f.replace("[2]", ""), mapping) if _is_formula(f) else f
 
 
-def _write_benchmark(ws, T, head, years, year_row, r_vhdr, r_vtot, r_sec_hdr, sec_row, bench, log):
+def _write_benchmark(ws, T, head, years, year_row, r_vhdr, r_vtot, r_sec_hdr, sec_row, bench, log, r_dx):
     vmap = {T_VINT_HDR: r_vhdr, T_VTOT: r_vtot, T_SEC_HDR: r_sec_hdr}
     for y in years:
         if TEMPLATE_FIRST_YEAR <= y <= TEMPLATE_LAST_YEAR:
             vmap[T_VINT_FIRST + (y - TEMPLATE_FIRST_YEAR)] = year_row[y]
+    # F4: years after the template's last row (reporting years after 2026) and the Date exceptions row use the
+    # template's last vintage row (its INDEX/MATCH keys on column A: the year, or the Date exceptions label)
+    extra = [year_row[y] for y in years if y > TEMPLATE_LAST_YEAR] + [r_dx]
     first_sec, last_sec = min(sec_row.values()), max(sec_row.values())
     t6 = re.match(r"=SUM\(X(\d+):X(\d+)\)", head[(6, CI("X"))])          # template: =SUM(X61:X294)
     map6 = {int(t6.group(1)): first_sec, int(t6.group(2)): last_sec}
@@ -358,13 +377,24 @@ def _write_benchmark(ws, T, head, years, year_row, r_vhdr, r_vtot, r_sec_hdr, se
             f = T[t_row].cells[c - 1][0]
             if f is not None:
                 ws.cell(r, c).value = _bench_formula(f, vmap)
+    for r in extra:
+        for c in BENCHMARK_COLS:
+            f = T[T_VINT_LAST].cells[c - 1][0]
+            if f is not None:
+                ws.cell(r, c).value = _bench_formula(f, {T_VINT_LAST: r})
+    # the vintage total row (row 20) covers every vintage row through the Date exceptions row
+    last_tpl = year_row[TEMPLATE_LAST_YEAR]
+    for c in BENCHMARK_COLS:
+        v = ws.cell(r_vhdr, c).value
+        if isinstance(v, str) and v.startswith("="):
+            ws.cell(r_vhdr, c).value = re.sub(r"(:\$?[A-Z]{1,3}\$?)" + str(last_tpl) + r"(?!\d)", r"\g<1>" + str(r_dx), v)
     for r in sec_row.values():
         for c in BENCHMARK_COLS:
             f = T[T_SEC].cells[c - 1][0]
             if f is not None:
                 ws.cell(r, c).value = _bench_formula(f, {T_SEC: r})
     if bench.get("guards"):
-        n = _guard_benchmark(ws, bench["guards"], year_row, sec_row, r_vhdr, r_vtot, r_sec_hdr)
+        n = _guard_benchmark(ws, bench["guards"], dict(year_row, **{DC.LABEL: r_dx}), sec_row, r_vhdr, r_vtot, r_sec_hdr)
         if n:
             log(f"Benchmark X:CE: {n} ratio cells guarded (n/a) where a group has no SBA loans")
     left = [f"{ws.title}!{cell.coordinate}" for row in ws.iter_rows(min_col=CI("X"), max_col=PS_LAST_COL)
@@ -564,6 +594,19 @@ def lookup_status_map(wb):
     return out
 
 
+def result_formula(exp, got):
+    """PASS only when the workbook value equals the expected value (numbers within 1E-9 relative); an error in either
+    cell, or a missing workbook value where one is expected, is FAIL (F3). Excel and LibreOffice evaluate IF lazily, so
+    the comparison branches never see an error value."""
+    return (f'=IF(OR(ISERROR({exp}),ISERROR({got})),"FAIL",IF(AND(ISNUMBER({exp}),ISNUMBER({got})),'
+            f'IF(ABS({got}-{exp})<=1E-9*MAX(1,ABS({exp})),"PASS","FAIL"),IF({got}&""={exp}&"","PASS","FAIL")))')
+
+
+def reason_formula(exp, got, res):
+    return (f'=IF({res}="PASS","",IF(OR(ISERROR({exp}),ISERROR({got})),"calculation error",'
+            f'IF(AND({got}&""="",{exp}&""<>""),"missing workbook value","value differs")))')
+
+
 def add_validation_sheet(wb, checks):
     """Validation sheet: each key cell's live value against the expected value recomputed in Python from the same
     FOIA rows, with the template formula shown. checks = [(section, label, cell, fields, expected, fmt)]."""
@@ -572,14 +615,25 @@ def add_validation_sheet(wb, checks):
     ws["A2"] = ("Expected = recomputed in Python from the loan rows written to the FOIA tab, using the template's own "
                 "definitions. Workbook = live link to the cell. Amounts are ORIGINAL approval amounts or gross "
                 "charge-offs from SBA FOIA - never current balances.")
+    first, last = 6, 5 + len(checks)
+    rng = lambda col: f"{col}{first}:{col}{last}"                    # noqa: E731
+    # F3 (approved): every check is reported as PASS or FAIL; a calculation error, a missing workbook value or an
+    # unevaluated check is a FAIL, and PASS + FAIL always reconciles to the number of checks.
     ws["A3"] = "Checks"
     ws["B3"] = len(checks)
     ws["C3"] = "PASS"
-    ws["D3"] = '=COUNTIF(I:I,"PASS")'
-    ws["E3"] = "FAIL"
-    ws["F3"] = '=COUNTIF(I:I,"FAIL")'
+    ws["D3"] = f'=COUNTIF({rng("I")},"PASS")'
+    ws["E3"] = "FAIL (every check not PASS)"
+    ws["F3"] = "=B3-D3"
+    ws["G3"] = "of which calculation errors"
+    ws["H3"] = f'=COUNTIF({rng("J")},"calculation error")'
+    ws["I3"] = "PASS + FAIL = Checks"
+    ws["J3"] = f'=IF(AND(D3+F3=B3,COUNTIF({rng("I")},"PASS")+COUNTIF({rng("I")},"FAIL")=B3),"RECONCILED","NOT RECONCILED")'
+    ws["A4"] = ("A check whose expected value or workbook value is an error, is missing, or cannot be evaluated is "
+                "counted as FAIL; column J gives the reason.")
     heads = [("Section", 26), ("Check", 46), ("Cell", 26), ("FOIA source fields", 34), ("Formula in cell", 70),
-             ("Expected (recomputed)", 18), ("Workbook value", 18), ("Difference", 12), ("Result", 9)]
+             ("Expected (recomputed)", 18), ("Workbook value", 18), ("Difference", 12), ("Result", 9),
+             ("Failure reason", 22)]
     for c, (h, w) in enumerate(heads, start=1):
         ws.cell(5, c, h)
         ws.column_dimensions[L(c)].width = w
@@ -596,9 +650,9 @@ def add_validation_sheet(wb, checks):
         _put_text(ws, i, 5, src[1:] if _is_formula(src) else src)
         e = ws.cell(i, 6, expected)
         g = ws.cell(i, 7, live)
-        ws.cell(i, 8, f'=IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),G{i}-F{i},"")')
-        ws.cell(i, 9, f'=IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),IF(ABS(G{i}-F{i})<=1E-9*MAX(1,ABS(F{i})),"PASS","FAIL"),'
-                      f'IF(G{i}&""=F{i}&"","PASS","FAIL"))')
+        ws.cell(i, 8, f'=IF(OR(ISERROR(F{i}),ISERROR(G{i})),"",IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),G{i}-F{i},""))')
+        ws.cell(i, 9, result_formula(f"F{i}", f"G{i}"))
+        ws.cell(i, 10, reason_formula(f"F{i}", f"G{i}", f"I{i}"))
         if fmt:
             e.number_format = g.number_format = fmt
     ws.freeze_panes = "A6"
@@ -623,6 +677,7 @@ def build_template_copy(out_path, lists, as_of, info_rows, n_rows, log=print, va
     wb = load_workbook(C.TEMPLATE_PATH)
     foia = wb[C.SH_FOIA]
     helper = {c: _text(foia.cell(2, c).value) for c in range(CI("AO"), CI("AX") + 1)}
+    helper[CI("AT")] = DC.patch_age_helper(helper[CI("AT")])           # F1: valid ages only (guarded)
     if foia.max_row > 2:
         foia.delete_rows(3, foia.max_row - 2)                         # keep header + row 2 (styles)
     foia["AW2"] = datetime(as_of.year, as_of.month, as_of.day)
@@ -633,6 +688,8 @@ def build_template_copy(out_path, lists, as_of, info_rows, n_rows, log=print, va
     ps_info = rebuild_performance_summary(wb, lists, as_of, lists["first_approval_fy"], log, bench=bench)
     resize_hidden_tabs(wb, ps_info, log)
     correction_rows, ps_info["template_corrections"] = template_corrections.apply(wb, log)   # guarded; copy only
+    ps_info["date_controls"] = DC.apply_grids(wb, ps_info)            # F2 / F4 on the generated copy (guarded)
+    log(f"Date controls (F2 average age, F4 Date exceptions): {ps_info['date_controls']}")
     update_glossary(wb, lists["first_approval_fy"], as_of, bench=bool(bench))
     if bench:
         flags = flag_benchmark_cells(wb[C.SH_SUMMARY], ps_info)
