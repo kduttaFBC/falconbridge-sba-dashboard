@@ -96,8 +96,8 @@
         <select name="horizon" id="hz-kind">{% for k, label in horizon_kinds %}<option value="{{ k }}" {% if form_h.horizon == k %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
       </label>
       <span id="hz-custom" {% if form_h.horizon != "custom" %}hidden{% endif %}>
-        <label class="inline">Start <input type="date" name="hstart" value="{{ form_h.hstart }}"></label>
-        <label class="inline">End <input type="date" name="hend" value="{{ form_h.hend }}"></label></span>
+        <label class="inline">Start <input type="date" name="hstart" value="{{ form_h.hstart }}"{% if form_h.horizon != "custom" %} disabled{% endif %}></label>
+        <label class="inline">End <input type="date" name="hend" value="{{ form_h.hend }}"{% if form_h.horizon != "custom" %} disabled{% endif %}></label></span>
     </div>
     <div class="combo">
       <label for="bank-input">Add a lender (up to {{ max_lenders }})</label>
@@ -257,7 +257,9 @@
 {% if mode != "saved" %}<script>
 (function () {
   const $ = (id) => document.getElementById(id), MAX = {{ max_lenders }};
-  $("hz-kind").addEventListener("change", () => { $("hz-custom").hidden = $("hz-kind").value !== "custom"; });
+  // Hotfix: date fields are disabled (so NOT submitted) unless the custom range is selected; hiding them is not enough
+  $("hz-kind").addEventListener("change", () => { const custom = $("hz-kind").value === "custom";
+    $("hz-custom").hidden = !custom; $("hz-custom").querySelectorAll("input").forEach((i) => { i.disabled = !custom; }); });
   const input = $("bank-input"), list = $("bank-list"), picked = $("picked");
   let banks = [], active = -1;
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));

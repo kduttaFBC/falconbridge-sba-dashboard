@@ -91,10 +91,17 @@
     <span class="inline">Analysis horizon</span>
     <span class="chips">{% for k, label in horizon_kinds %}{% if k != "custom" %}<button type="submit" name="horizon" value="{{ k }}" class="chip{% if form.horizon == k %} on{% endif %}">{{ label }}</button>{% endif %}{% endfor %}
       <button type="button" class="chip{% if form.horizon == 'custom' %} on{% endif %}" id="hcustom-btn" aria-expanded="{{ 'true' if form.horizon == 'custom' else 'false' }}">Custom date range&hellip;</button></span>
-    <span id="hcustom" {% if form.horizon != "custom" %}hidden{% endif %}>
-      <label class="inline">Start <input type="date" name="hstart" value="{{ form.hstart }}" max="{{ c.as_of }}"></label>
-      <label class="inline">End <input type="date" name="hend" value="{{ form.hend or c.as_of }}" max="{{ c.as_of }}"></label>
-      <button type="submit" name="horizon" value="custom">Apply</button></span>
+  </form>
+  {# Hotfix: the custom range is its OWN form. A browser submits every named field of a form, hidden or not, so date
+     fields inside the preset form were sent with every preset chip and refused ("Start and end dates apply only to a
+     custom range"). The preset form now contains no date field. #}
+  <form method="get" action="/dashboard" class="tform" id="hcustom" {% if form.horizon != "custom" %}hidden{% endif %}>{{ hidden(form, with_horizon=false) }}
+    <input type="hidden" name="threshold" value="{{ form.threshold }}">
+    <input type="hidden" name="tab" value="{{ tab }}" class="keep-tab">
+    <input type="hidden" name="horizon" value="custom">
+    <label class="inline">Start <input type="date" name="hstart" value="{{ form.hstart }}" max="{{ c.as_of }}"></label>
+    <label class="inline">End <input type="date" name="hend" value="{{ form.hend or c.as_of }}" max="{{ c.as_of }}"></label>
+    <button type="submit">Apply</button>
   </form>
 </div>
 {% endif %}
