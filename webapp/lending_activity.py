@@ -26,7 +26,10 @@ from . import generator_bridge as GB
 
 C, TA = GB.GC, GB.TA
 parse_date = GB.S.parse_date
-ACTIVITY_VERSION = "activity-1.0"
+ACTIVITY_VERSION = "activity-1.1"     # 1.1: top-five industries per year, loans under $350,000, default-status split
+KPI_UNDER = 350_000                    # client KPI (approved 2026-12-01): fixed, strictly below, raw GrossApproval, by
+                                       # count; independent of the adjustable Standard / Small benchmark threshold
+NOT_CLASSIFIED = "Not classified (no NAICS code)"     # display name of the "N/A" industry (no NaicsCode)
 SIZE_BANDS = ((0, 150_000, "$150K or less"), (150_000, 350_000, "$150K to $350K"), (350_000, 1_000_000,
               "$350K to $1M"), (1_000_000, 2_000_000, "$1M to $2M"), (2_000_000, None, "Over $2M"))
 CHARACTERISTICS = (("processing", "ProcessingMethod", "Processing method"),
@@ -122,6 +125,9 @@ def compute(rows, status_map, as_of):
     chars = {k: defaultdict(_Acc) for k, _, _ in CHARACTERISTICS}
     ind_year = defaultdict(lambda: defaultdict(lambda: [0, 0.0, 0.0]))         # industry -> year -> [n, gross, ung]
     total = _Acc()
+    under, at_kpi = _Acc(), 0                # loans with GrossApproval strictly below KPI_UNDER; exactly KPI_UNDER
+    def_status = defaultdict(int)            # loans in default status by published LoanStatus (CHGOFF, CLSLN)
+    naics = {}                               # industry -> NaicsCode (lowest, as Sector_Pivot "Min of NaicsCode")
     dx_orig, dx_events = _Acc(), {"loans": 0, "gross": 0.0, "unguar": 0.0, "gross_chargeoff": 0.0}   # F4
     for r in rows:
         d = parse_date(r[C.F_FIRST_DISBURSEMENT])
@@ -141,6 +147,15 @@ def compute(rows, status_map, as_of):
             chars[key][label or "Not reported"].add(r, dflt)
         sector = r.get(C.F_SECTOR) or C.NA_SECTOR
         g, gu = _f(r, "GrossApproval"), _f(r, "SBAGuaranteedApproval")
+        if g < KPI_UNDER:
+            under.add(r, dflt)
+        elif g == KPI_UNDER:
+            at_kpi += 1
+        if dflt:
+            def_status[r[C.F_LOAN_STATUS].strip()] += 1
+        code = (r.get("NaicsCode") or "").strip()
+        if code:
+            naics[sector] = min(naics.get(sector, code), code, key=lambda x: (len(x), x))
         if not late:
             cell = ind_year[sector][y]
             cell[0] += 1
@@ -228,8 +243,13 @@ def compute(rows, status_map, as_of):
     for yy in years:
         gs = sorted((v[yy][1] for v in ind_year.values() if yy in v), reverse=True)
         tg = sum(gs)
+        # the five largest by name (ties alphabetical, as the workbook's sector order); equal amounts tie, so top1 /
+        # top5 below are the existing values whichever tied industry is listed
+        ranked = sorted(((s, v[yy]) for s, v in ind_year.items() if yy in v), key=lambda kv: (-kv[1][1], kv[0]))[:5]
         conc.append({"year": yy, "industries": len(gs), "top1": gs[0] / tg if tg else None,
-                     "top5": sum(gs[:5]) / tg if tg else None, "gross": tg})
+                     "top5": sum(gs[:5]) / tg if tg else None, "gross": tg,
+                     "top": [{"name": s, "naics": naics.get(s, ""), "loans": c[0], "gross": c[1],
+                              "share": c[1] / tg if tg else None} for s, c in ranked]})
     geo = {k: sorted(({"state": s, **a.out(), "share": a.gross / total.gross if total.gross else None}
                       for s, a in book.items()), key=lambda x: -x["gross"]) for k, book in states.items()}
     characteristics = {}
@@ -247,7 +267,12 @@ def compute(rows, status_map, as_of):
             "date_exceptions": {"originations": dx_orig.out(), "chargeoff_events": dx_events,
                                 "note": "Loans disbursed, and charge-offs dated, after the reporting date (published "
                                         "dates): counted in totals, shown in no period (F4)."},
-            "concentration_by_year": conc, "size_bands": [b[2] for b in SIZE_BANDS]}
+            "concentration_by_year": conc, "size_bands": [b[2] for b in SIZE_BANDS],
+            "under_350k": {**under.out(), "threshold": KPI_UNDER, "denominator": total.loans,
+                           "pct": 100 * under.loans / total.loans if total.loans else None, "exactly_at": at_kpi,
+                           "rule": "GrossApproval strictly below $350,000 (original approval amount), by loan count; "
+                                   "independent of the selected benchmark threshold"},
+            "default_status_counts": dict(sorted(def_status.items())), "not_classified_label": NOT_CLASSIFIED}
 
 
 def partial_quarter_flag(as_of):
@@ -286,7 +311,7 @@ DRILL_FIELDS = (("ref", None, "Loan reference"), ("ApprovalDate", "ApprovalDate"
 # Never shown: BorrName, BorrStreet (hidden by decision of 2026-11-06), and anything not in the public FOIA row.
 HIDDEN_FIELDS = ("BorrName", "BorrStreet")
 DIMENSIONS = {"year", "quarter", "industry", "project_state", "borrower_state", "processing", "business_age",
-              "rate_type", "size_band", "chargeoff_year", "chargeoff_quarter", "vintage", "industry_year"}
+              "rate_type", "size_band", "chargeoff_year", "chargeoff_quarter", "vintage", "industry_year", "under_350k"}
 
 
 def select(rows, status_map, dim, value):
@@ -312,6 +337,8 @@ def select(rows, status_map, dim, value):
             ok = ((r.get("BorrState") or "").strip() or "Not reported") == value
         elif dim == "size_band":
             ok = size_band(_f(r, "GrossApproval")) == value
+        elif dim == "under_350k":
+            ok = _f(r, "GrossApproval") < KPI_UNDER
         elif dim in ("chargeoff_year", "chargeoff_quarter"):
             co = (r.get("ChargeOffDate") or "").strip()
             if not (is_def(r) and co):
@@ -358,12 +385,21 @@ def loan_rows(rows, status_map):
 
 POPULATION = ("eligible SBA 7(a) loans of this lender in the SBA FOIA release (LoanStatus present and not CANCLD, first "
               "disbursed), all approval years")
+
+
+def population_text(horz=None):
+    """The drill-down population line: all approval years for Full history, the approval window otherwise."""
+    if horz and horz.get("filter"):
+        return POPULATION.replace("all approval years", f"approved {horz['start']} to {horz['end']} (analysis horizon "
+                                                        f"{horz['label']})")
+    return POPULATION
 DIM_TEXT = {"year": "first disbursed in {v}", "vintage": "first disbursed in {v}", "quarter": "first disbursed in {v}",
             "industry": "industry {v}", "industry_year": "industry {n}, first disbursed in {y}",
             "project_state": "project state {v}", "borrower_state": "borrower state {v}",
             "processing": "processing method {v}", "business_age": "business age {v}", "rate_type": "rate type {v}",
             "size_band": "original loan size {v}", "chargeoff_year": "in default status with a charge-off date in {v}",
-            "chargeoff_quarter": "in default status with a charge-off date in {v}"}
+            "chargeoff_quarter": "in default status with a charge-off date in {v}",
+            "under_350k": "with an original gross approval under $350,000"}
 
 
 def describe(dim, value):
@@ -387,6 +423,8 @@ def aggregate(activity, dim, value):
     if dim in ("chargeoff_year", "chargeoff_quarter"):
         book = activity["chargeoff_events"]["annual" if dim == "chargeoff_year" else "quarterly"]
         return next((m for m in book if str(m["period"]) == value), None)
+    if dim == "under_350k":
+        return activity.get("under_350k")
     if dim == "industry":
         return next((m for m in activity["industry_year"]["industries"] if m["name"] == value), None)
     if dim == "industry_year":

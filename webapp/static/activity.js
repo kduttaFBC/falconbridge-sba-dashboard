@@ -33,10 +33,11 @@
       onchange();
     }));
   }
-  function table(head, rows, cls) {
-    return `<table class="data ${cls || ""}"><thead><tr>${head.map((h, i) => `<th class="${i ? "num" : ""}">${h}</th>`).join("")}</tr></thead><tbody>` +
+  function table(head, rows, cls, textCols) {        // textCols: leading text (left-aligned) columns, default 1
+    const t = textCols || 1;
+    return `<table class="data ${cls || ""}"><thead><tr>${head.map((h, i) => `<th class="${i >= t ? "num" : ""}">${h}</th>`).join("")}</tr></thead><tbody>` +
       rows.map((r) => `<tr class="${r.cls || ""}"${r.drill ? ` data-dim="${esc(r.drill[0])}" data-val="${esc(r.drill[1])}" tabindex="0" title="Show the loans behind this row"` : ""}>` +
-        r.cells.map((x, i) => `<td class="${i ? "num" : ""}">${x}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
+        r.cells.map((x, i) => `<td class="${i >= t ? "num" : ""}">${x}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
   }
   function bindDrill(el) {
     el.querySelectorAll("[data-dim]").forEach((r) => {
@@ -46,6 +47,10 @@
     });
   }
   const small = (n) => n > 0 && n < SMALL ? ' <span class="tag-s">small sample</span>' : "";
+  const indName = (n) => n === "N/A" ? (P.activity.not_classified_label || "Not classified (no NAICS code)") : n;
+  // the population the figures describe: the selected approval window, or every approval year (Full history)
+  const HZ = () => { const h = P.criteria && P.criteria.horizon; return h && h.filter ? h : null; };
+  const scopeShort = () => HZ() ? "selected period" : "full history";
 
   // ------------------------------------------------------------------------------------------- summary tiles
   function summary() {
@@ -58,12 +63,20 @@
       ["Original unguaranteed", money(T.unguar), `${pct(T.unguar_share)} of gross &middot; not a current balance`],
       ["Last four quarters", L4 ? money(L4.gross) : "–", L4 ? `${esc(L4.from)} – ${esc(L4.to)} &middot; ${money(L4.unguar)} unguaranteed &middot; ${R.prior4 ? chg(R.gross_change) + " gross vs the prior four" : "no prior period"}` : ""],
       ["Largest origination year", peak ? String(peak.period) : "–", peak ? `${money(peak.gross)} gross &middot; ${int(peak.loans)} loans` : ""],
-      ["Loans now in default status", int(T.default_loans), `${pct(T.cum_def)} of gross (% Cum. Defaulted, full history)`],
+      ["Loans now in default status", int(T.default_loans), `${pct(T.cum_def)} of gross (% Cum. Defaulted, ${scopeShort()})`],
     ];
-    root.querySelector("#act-kpis").innerHTML = tiles.map(([l, v, s]) =>
-      `<div class="kpi"><div class="k-label">${l}</div><div class="k-val">${v}</div><div class="k-sub">${s}</div></div>`).join("");
+    const U = A.under_350k;
+    tiles.push(U ? ["Loans under $350,000", isNum(U.pct) ? U.pct.toFixed(2) + "%" : "–",
+      `${int(U.loans)} of ${int(U.denominator)} loans &middot; by count, original gross approval &lt; $350,000` +
+      (U.exactly_at ? ` &middot; ${int(U.exactly_at)} loan(s) of exactly $350,000 not included` : "") +
+      (C.threshold !== 350000 && C.threshold != null ? ` &middot; independent of the selected $${Number(C.threshold).toLocaleString("en-US")} benchmark threshold` : ""),
+      "under_350k"] : ["Loans under $350,000", "–", "Not stored with this saved analysis"]);
+    root.querySelector("#act-kpis").innerHTML = tiles.map(([l, v, s, dim]) =>
+      `<div class="kpi${dim ? " act-click" : ""}"${dim ? ` data-dim="${dim}" data-val="1" tabindex="0" title="Show the loans behind this figure"` : ""}><div class="k-label">${l}</div><div class="k-val">${v}</div><div class="k-sub">${s}</div></div>`).join("");
+    bindDrill(root.querySelector("#act-kpis"));
     root.querySelector("#act-pop").textContent = `${C.bank_name}, ${C.bank_state} · SBA FOIA data as of ${A.as_of}`;
-    root.querySelector("#act-basis").innerHTML = "Population: the lender's eligible SBA 7(a) loans in the release (all approval years), as in the Performance Summary. " +
+    root.querySelector("#act-basis").innerHTML = (HZ() ? `Population: the lender's eligible SBA 7(a) loans approved ${HZ().start} to ${HZ().end} (selected period), as in the Performance Summary. Approval dates select the period; the years below are calendar years of first disbursement. ` :
+      "Population: the lender's eligible SBA 7(a) loans in the release (all approval years), as in the Performance Summary. ") +
       "Original unguaranteed = gross approval − SBA-guaranteed approval at origination; SBA FOIA data contains no current or outstanding balances. " +
       "Default status = LoanStatus CHGOFF or CLSLN." + (A.partial_year ? ` ${A.as_of.slice(0, 4)} is a partial year.` : "") +
       " Growth figures compare with the immediately preceding period; a partial year (*) has none." +
@@ -104,6 +117,8 @@
     const A = P.activity, years = A.annual.filter((m) => m.loans);
     const cohortOpts = base(pct);
     cohortOpts.plugins.legend = {display: false};
+    cohortOpts.plugins.tooltip = {callbacks: {label: (c) => `% Cum. Defaulted: ${pct(c.raw)}`,
+      afterLabel: (c) => `${int(years[c.dataIndex].default_loans)} of ${int(years[c.dataIndex].loans)} loans originated in this year are in default status`}};
     cohortOpts.onClick = (e, els) => { if (els.length) drill("year", String(years[els[0].index].period)); };
     chart("act-cohort", {type: "bar", data: {labels: years.map((m) => String(m.period) + (m.partial ? "*" : "")), datasets: [
       {label: "% Cum. Defaulted", data: years.map((m) => m.cum_def), backgroundColor: years.map((m) => m.loans < SMALL ? "#c9d6e3" : BLUE), borderRadius: 2}]},
@@ -120,7 +135,13 @@
           y1: {position: "right", grid: {display: false}, ticks: {color: MUTED, precision: 0}, beginAtZero: true}},
         onClick: (e, els) => { if (els.length) drill("chargeoff_year", String(ev[els[0].index].period)); }})});
     const E = A.chargeoff_events;
-    root.querySelector("#act-events-note").innerHTML = "Left: the share of each year's originations (by original amount) that is now in default status; light bars have fewer than 10 loans. " +
+    const dated = ev.reduce((n, e) => n + (e.loans || 0), 0), und = E.undated ? E.undated.loans : 0,
+      dx = E.date_exceptions ? E.date_exceptions.loans : 0, D = A.totals.default_loans, ST = A.default_status_counts;
+    const split = ST ? " (" + Object.entries(ST).map(([k, n]) => `${esc(k)} ${int(n)}`).join(", ") + ")" : "";
+    const recon = `<strong>Both charts cover the same ${int(D)} loan(s) in default status${split}:</strong> the left chart by the year each loan was originated (first disbursed), the right chart by the year of its charge-off date. ` +
+      `${int(dated)} have a charge-off date in a year shown, ${int(und)} have no charge-off date and ${int(dx)} are Date exceptions` +
+      (dated + und + dx === D ? `; together ${int(D)}. ` : `; together ${int(dated + und + dx)}, which does not equal ${int(D)}: review. `);
+    root.querySelector("#act-events-note").innerHTML = recon + "Left: the share of each year's originations (by original amount) that is now in default status; light bars have fewer than 10 loans. " +
       "Right: when charge-offs happened, by charge-off date, whatever the loan's origination year. The two are different populations and are not a rate of each other. " +
       (E.undated.loans ? `${int(E.undated.loans)} loan(s) in default status have no charge-off date and are not shown by year. ` : "") +
       (E.dated_not_in_default_status ? `${int(E.dated_not_in_default_status)} loan(s) carry a charge-off date but are not in default status and are excluded. ` : "") +
@@ -130,12 +151,13 @@
 
   // ------------------------------------------------------------------------------------------- industry
   function industry() {
+    const sc = root.querySelector("#act-ind-scope");
+    if (sc) sc.textContent = `${scopeShort()} · original amounts`;
     const rows = P.bank.full.total.industry.filter((r) => r.loans > 0).sort((a, b) => b.orig - a.orig);
     const share = Object.fromEntries(P.activity.industry_year.industries.map((r) => [r.name, r.unguar_share]));
-    const ind = (n) => n === "N/A" ? "Not classified (no NAICS code)" : n;
     root.querySelector("#act-ind").innerHTML = table(
       ["Industry", "Loans", "Gross", "Original unguaranteed", "Unguaranteed %", "Share of gross", "% Cum. Defaulted"],
-      rows.slice(0, 15).map((r) => ({drill: ["industry", r.name], cells: [esc(ind(r.name)) + small(r.loans), int(r.loans), money(r.orig), money(r.unguar),
+      rows.slice(0, 15).map((r) => ({drill: ["industry", r.name], cells: [esc(indName(r.name)) + small(r.loans), int(r.loans), money(r.orig), money(r.unguar),
         pct(share[r.name]), pct(r.share), pct(r.cum_def)]})), "act-click");
     bindDrill(root.querySelector("#act-ind"));
     heatmap();
@@ -143,9 +165,35 @@
     chart("act-conc", {type: "line", data: {labels: C.map((c) => String(c.year)), datasets: [
       {label: "Largest industry", data: C.map((c) => c.top1), borderColor: NAVY, backgroundColor: NAVY, pointRadius: 2},
       {label: "Largest five industries", data: C.map((c) => c.top5), borderColor: BLUE, backgroundColor: BLUE, borderDash: [5, 4], pointRadius: 2}]},
-      options: Object.assign(base(pct), {scales: {x: {grid: {display: false}, ticks: {color: MUTED}}, y: {min: 0, max: 1, grid: {color: GRID}, ticks: {color: MUTED, callback: (v) => pct(v)}}}})});
+      options: Object.assign(base(pct), {
+        plugins: {legend: {position: "top", align: "start", labels: {boxWidth: 10, boxHeight: 10}},
+          tooltip: {callbacks: {label: (c) => `${c.dataset.label}: ${pct(c.raw)}` + (c.datasetIndex === 0 && C[c.dataIndex].top && C[c.dataIndex].top.length ? ` (${indName(C[c.dataIndex].top[0].name)})` : ""),
+            afterBody: (items) => { const t = items.length && C[items[0].dataIndex].top;
+              return t && t.length ? ["", "Five largest industries:"].concat(t.map((r, i) => `${i + 1}. ${indName(r.name)}: ${pct(r.share)}`)) : []; }}}},
+        scales: {x: {grid: {display: false}, ticks: {color: MUTED}}, y: {min: 0, max: 1, grid: {color: GRID}, ticks: {color: MUTED, callback: (v) => pct(v)}}}})});
+    topFive(C);
     const last = C[C.length - 1];
     root.querySelector("#act-conc-note").innerHTML = last ? `<p><strong>${esc(String(last.year))}:</strong> the largest industry holds ${pct(last.top1)} of that year's gross originations and the largest five ${pct(last.top5)}, across ${int(last.industries)} industries.</p><p>Years with few loans swing widely; read the trend together with the originations chart.</p>` : "";
+  }
+  function topFive(C) {
+    const el = root.querySelector("#act-top5");
+    if (!el) return;
+    const withTop = C.filter((c) => c.top && c.top.length);
+    if (!withTop.length) { el.innerHTML = '<p class="fine">Industry names by year are not stored with this saved analysis (saved before they were added). Its figures are unchanged.</p>'; return; }
+    if (!state.topYear || !withTop.some((c) => String(c.year) === state.topYear)) state.topYear = String(withTop[withTop.length - 1].year);
+    const c = withTop.find((x) => String(x.year) === state.topYear);
+    const star = P.activity.partial_year && String(c.year) === P.activity.as_of.slice(0, 4) ? "*" : "";
+    const sumL = c.top.reduce((n, r) => n + r.loans, 0), sumG = c.top.reduce((n, r) => n + r.gross, 0);
+    el.innerHTML = `<div class="sec-head act-sub"><h3>Five largest industries in <select id="act-top5-year" aria-label="Origination year">` +
+      withTop.slice().reverse().map((x) => `<option value="${x.year}"${String(x.year) === state.topYear ? " selected" : ""}>${x.year}</option>`).join("") +
+      `</select></h3><span class="muted">origination year = year of first disbursement &middot; ranked by original gross amount</span></div>` +
+      table(["Rank", "Industry", "NAICS", "Loans", "Original gross amount", `% of ${c.year}${star} gross`],
+        c.top.map((r, i) => ({drill: ["industry_year", r.name + "|" + c.year], cells: [String(i + 1), esc(indName(r.name)), esc(r.naics || "–"), int(r.loans), exact(r.gross), pct(r.share)]}))
+        .concat([{cls: "tot", cells: ["", `<strong>${c.top.length === 5 ? "Five largest" : `All ${c.top.length} industries`} combined</strong>`, "", `<strong>${int(sumL)}</strong>`, `<strong>${exact(sumG)}</strong>`, `<strong>${pct(c.top5)}</strong>`]},
+                 {cells: ["", `All other industries (${int(c.industries - c.top.length)})`, "", "", exact(c.gross - sumG), pct(isNum(c.top5) ? 1 - c.top5 : null)]}]), "act-click act-top5", 3) +
+      `<p class="fine">Click an industry to see its loans first disbursed in ${c.year}. The combined row equals the graph's "Largest five industries" value for ${c.year}.</p>`;
+    el.querySelector("#act-top5-year").addEventListener("change", (e) => { state.topYear = e.target.value; topFive(C); });
+    bindDrill(el);
   }
   function heatmap() {
     const IY = P.activity.industry_year, years = IY.years.filter((y) => P.activity.annual.some((m) => m.period === y && m.loans));

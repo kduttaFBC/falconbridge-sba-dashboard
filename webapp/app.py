@@ -711,8 +711,7 @@ def _loans_json(user, period, sel, dim, value, displayed_activity, context, horz
     audit(user, "loan_drilldown", context=context, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           dim=dim, value=value, loans=data["totals"]["loans"])
     return JSONResponse({"dimension": dim, "value": value, "selection": LA.describe(dim, value),
-                         "population": LA.POPULATION + (f"; approved {horz['start']} to {horz['end']} (analysis horizon "
-                                                        f"{horz['label']})" if horz and horz.get("filter") else ""),
+                         "population": LA.population_text(horz),
                          "bank": f"{sel['bank_name']}, {sel['bank_state']}",
                          "as_of": (displayed_activity or {}).get("as_of", ""), "columns": data["columns"],
                          "loans": data["loans"], "totals": data["totals"], "displayed": agg,
