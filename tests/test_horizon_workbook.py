@@ -120,7 +120,8 @@ def test_full_history_default_has_no_horizon_sheet_and_keeps_its_name():
         gi = _gi(wb)
         assert gi["Analysis horizon: kind"] == "full" and "no approval-date filter" in gi["Analysis horizon: approval window"]
         assert not any(r[0] == "Analysis horizon (Step 6)" for r in wb["Validation"].iter_rows(min_row=6, values_only=True))
-    assert info["rows"] == len(info["extract"]["rows"])                         # every eligible loan
+    assert info["rows"] == info["extract"]["eligible"]                          # every eligible loan
+    assert info["extract"]["rows"] is None                                      # released before the template phases
 
 
 @pytest.mark.parametrize("h,msg", [({"kind": "custom", "start": "2012-01-01", "end": "2006-01-01"}, "is after the end date"),

@@ -221,6 +221,7 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     ext = S.extract_bank(bank_name, bank_state, folder, cert=selection["cert"] or None,
                          location_ids=selection["location_ids"])
     rows_all = ext["rows"]
+    n_all = len(rows_all)                                  # the lender's eligible loans (all approval dates)
     if not rows_all:
         raise SystemExit(f"No eligible loans for '{bank_name}, {bank_state}'.")
     lists = S.build_lists(rows_all)
@@ -283,6 +284,12 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     disc = HR.disclosure(horz, rows_all, rows, h1, bdata, len(sector_labels), as_of,
                          DQ.undisbursed_in_window(rel, selection, horz))
     all_orig = sum(float((r.get("GrossApproval") or "0").strip() or 0) for r in rows_all)
+    # Every full-history figure is computed by now (AsOfDate check, data-quality section, horizon disclosure, original
+    # total, count). Release the full-history row list before the template and FOIA phases, where the job's memory
+    # peaks: under a date-filtered horizon the loans outside the window are freed; the workbook is unchanged.
+    ext["eligible"] = n_all
+    ext["rows"] = None
+    del rows_all
     q = (as_of.month - 1) // 3 + 1
 
     def notes(flags):
@@ -293,7 +300,7 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
         name = TA.write_sheet(wb, ps, sm, rows, as_of, threshold, sector_labels, horizon=horz)
         DQ.write_sheet(wb, dq_section)
         if horz["filter"]:
-            HR.write_sheet(wb, horz, disc, len(rows_all), all_orig, rows, btot, ps)
+            HR.write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps)
         return name
     bench = {
         "period_label": HR.bench_period_label(horz, as_of) if horz["filter"] else
@@ -324,7 +331,7 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
         ("Validation methodology", C.VALIDATION_METHODOLOGY),
         ("Data quality classification", DQ.DQ_VERSION),
         ("Reporting period: SBA FOIA AsOfDate", as_of.strftime("%m/%d/%Y")),
-        *HR.info_rows(horz, disc, len(rows_all), len(rows)),
+        *HR.info_rows(horz, disc, n_all, len(rows)),
         ("FOIA release folder", str(Path(folder).resolve())),
         ("Note on dates", "The SBA FOIA AsOfDate is independent of any FFIEC Call Report date; the two are not assumed equal."),
         ("Selection entered by analyst", inputs),
@@ -404,7 +411,7 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     phase = build_template_copy(out, lists, as_of, info, len(rows), log=log,
                                 validation_checks=lambda ps, sm: build_checks(rows, as_of, ps, sm)
                                 + benchmark_checks(ps, tabs, btot)
-                                + HR.checks(horz, disc, len(rows), len(rows_all), ps, len(sector_labels)), bench=bench)
+                                + HR.checks(horz, disc, len(rows), n_all, ps, len(sector_labels)), bench=bench)
     log("Writing FOIA rows (phase 2)...")
     stats = write_foia_sheet(out, rows, phase["helper_formulas"], as_of, log=log)
     if any(stats.values()):

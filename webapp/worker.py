@@ -52,7 +52,7 @@ def generate_job(p, job_dir, log):
         ("Single SBA AsOfDate for the lender's records equals the selected period", True, str(info["as_of"])),
         ("Every benchmark loan carries the same AsOfDate (checked by the generator)", True, str(info["as_of"])),
         ("Eligible loans written to the FOIA sheet", True, f"{info['rows']:,} of {ext['total_records']:,} records"
-         + (f" ({len(ext['rows']):,} eligible; {info['rows']:,} approved {hz['start']} to {hz['end']})"
+         + (f" ({ext['eligible']:,} eligible; {info['rows']:,} approved {hz['start']} to {hz['end']})"
             if hz["filter"] else "")),
         ("Workbook analysis horizon equals the selected horizon (Generation_Info"
          + (", Analysis_Horizon sheet)" if hz["filter"] else ")"), True,
