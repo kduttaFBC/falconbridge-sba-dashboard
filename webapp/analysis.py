@@ -7,6 +7,7 @@ from collections import OrderedDict
 
 from . import generator_bridge as GB
 from . import settings
+from . import eligibility as EL
 from . import insights as IN
 from . import lending_activity as LA
 from . import source_notes as SN
@@ -17,7 +18,7 @@ _lock = threading.Lock()
 _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), OrderedDict()
 _dq_cache = {}
 _status_map = None
-CALC_VERSION = "dashboard-1.3 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6)
+CALC_VERSION = "dashboard-1.4 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6); 1.4: eligibility and population reconciliation section (disclosure only)
 
 
 def _lru(cache, key, make, size):
@@ -92,7 +93,8 @@ def bank_data(period, sel):
     def make():
         folder = GB.periods()[period]
         ext = S.extract_bank(sel["bank_name"], sel["bank_state"], folder, cert=sel["cert"] or None,
-                             location_ids=sel["location_ids"])
+                             location_ids=sel["location_ids"], with_excluded=True)   # eligibility reconciliation
+        ext["excluded_rows"] = EL.compact(ext["excluded_rows"], LA.loan_ref)          # web memory: needed fields only
         lists = S.build_lists(ext["rows"])
         unknown = sorted({r[C.F_LOAN_STATUS].strip() for r in ext["rows"]} - set(status_map()))
         if unknown:
@@ -262,6 +264,8 @@ def _compute(period, sel, threshold, horz):
     payload["partial_year"] = partial_year(as_of)
     payload["static_pool"] = static_pool(rows, sector_labels, as_of, payload)
     payload["activity"] = LA.compute(rows, status_map(), as_of)        # Phase 1 lending activity (lending_activity.py)
+    payload["eligibility"] = EL.reconcile(ext, rows, as_of, status_map(), horz, bank["fy2000"]["total"]["total"],
+                                          benchmark["total"]["total"], B.totals(bdata), sector_labels)
     payload["source_notes"] = SN.for_bank(period, sel["cert"], payload)
     payload["insights"] = IN.build(payload)          # presentation rules over the figures above
     payload["data_quality"] = data_quality(period, sel, rows_all, as_of, horz, rows)    # disclosure (data_quality.py)

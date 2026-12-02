@@ -6,6 +6,7 @@ time) -> download; analyses can be saved and reopened. Every figure and workbook
 modules. No Microsoft 365 sign-in, external distribution or hosting in this phase.
 """
 import json
+from datetime import date
 import re
 import hashlib
 import hmac
@@ -24,9 +25,12 @@ from fastapi import FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import analysis as AN
+from . import audit_export as AX
+from . import traceability as TR
 from intelligence import cleanroom_foia as CR
 
 from . import claims_assessment as CA
@@ -45,6 +49,8 @@ settings.check_app_data_location()
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.globals["environment"] = settings.environment     # header / footer wording (local vs hosted)
+templates.env.globals["TRACE"] = TR.REGISTRY                      # metric traceability (documentation only)
+templates.env.globals["AUDIT_SECTIONS"] = AX.SECTIONS
 app = FastAPI(title="FalconBridge SBA FOIA - preliminary", docs_url=None, redoc_url=None, openapi_url=None)
 class HostCheck(TrustedHostMiddleware):
     """Host-header check for every route except /healthz, which a hosting platform's health checker may call with an
@@ -705,7 +711,10 @@ def _loans_json(user, period, sel, dim, value, displayed_activity, context, horz
     ext, _ = AN.bank_data(period, sel)
     rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz and horz.get("filter") else ext["rows"]
     sm = AN.status_map()
-    data = LA.loan_rows(LA.select(rows, sm, dim, value), sm)
+    shown_as_of = (displayed_activity or {}).get("as_of")
+    as_of = date.fromisoformat(shown_as_of) if shown_as_of else GB.S.snapshot_as_of(
+        GB.S.build_lists(ext["rows"])["as_of_values"], GB.period_date(period))
+    data = LA.loan_rows(LA.select(rows, sm, dim, value, as_of=as_of), sm)
     agg = LA.aggregate(displayed_activity, dim, value)
     checks = LA.reconcile(data["totals"], agg)
     audit(user, "loan_drilldown", context=context, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
@@ -752,6 +761,79 @@ def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
     # approval window as saved (its frozen dates; never resolved again)
     return _loans_json(user, c["period"], sel, dim, value, a["payload"].get("activity"), f"analysis {a['id']}",
                        SV.basis_of(a)["horizon"])
+
+
+_audit_lock = threading.Lock()
+
+
+def _audit_response(user, period, sel, section, payload, horz, threshold, source, context):
+    """Section-specific Excel audit download (webapp/audit_export.py): built on request for the signed-in owner,
+    one at a time, inside the memory guard; the temporary file is deleted after sending; never stored."""
+    if section not in AX.SECTIONS:
+        raise HTTPException(400, "Unknown audit section.")
+    if payload.get("empty") or "bank" not in payload:
+        raise HTTPException(409, "No loans in this analysis: there is nothing to audit.")
+    ext, _ = AN.bank_data(period, sel)
+    filt = bool(horz and horz.get("filter"))
+    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if filt else ext["rows"]
+    records = len(ext["rows"]) + (len(ext.get("excluded_rows", [])) if section == "eligibility" else 0)
+    g = MG.audit_check(records)
+    if not g["ok"]:
+        audit(user, "audit_download_refused_memory", section=section, bank_name=sel["bank_name"], **g)
+        raise HTTPException(503, f"The audit download needs about {g['estimate_mib']} MiB and the server cannot safely "
+                                 "provide it now. Please try again in a few minutes.")
+    if not _audit_lock.acquire(blocking=False):
+        raise HTTPException(429, "Another audit download is being prepared. Please try again in a moment.")
+    try:
+        as_of = date.fromisoformat(payload["criteria"]["as_of"])
+        tabs = None
+        if section in ("eligibility", "benchmark"):
+            labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
+            tabs = GB.B.tables(AN.bench_data(period, threshold, horz if filt else None), labels, as_of.year)
+        path, st = AX.build(section, payload, ext, rows, as_of, AN.status_map(), horz, threshold, tabs=tabs,
+                            source=source)
+    finally:
+        _audit_lock.release()
+    audit(user, "audit_download", context=context, section=section, bank_name=sel["bank_name"],
+          bank_state=sel["bank_state"], records=st["loans"])
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", sel["bank_name"]).strip("_")
+    return FileResponse(path, filename=f"Audit_{section}_{stem}_{as_of:%Y%m%d}.xlsx",
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        background=BackgroundTask(os.unlink, path))
+
+
+@app.get("/dashboard/audit.xlsx")
+def dashboard_audit(request: Request, period: str, name: str, state: str, section: str, cert: str = "",
+                    loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "", hstart: str = "",
+                    hend: str = "", hpin: str = ""):
+    user = current_user(request)
+    valid_period(period)
+    t, terr = AN.parse_threshold(threshold)
+    t = GB.GC.BENCHMARK_STANDARD_MIN if terr else t
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        raise HTTPException(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}")
+    payload = AN.compute(period, sel, t, h)
+    return _audit_response(user, period, sel, section, payload, h, t, "Dashboard (current calculation)", "dashboard")
+
+
+@app.get("/analyses/{analysis_id}/audit.xlsx")
+def analysis_audit(request: Request, analysis_id: str, section: str):
+    user, a = owned_analysis(request, analysis_id)
+    c = a["criteria"]
+    try:
+        sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
+                         c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
+    except GB.SelectionError:
+        raise HTTPException(409, "The saved lender identity no longer resolves in this release.")
+    return _audit_response(user, c["period"], sel, section, a["payload"], SV.basis_of(a)["horizon"],
+                           a["payload"]["criteria"]["threshold"], f"Saved analysis {a['id']} (frozen figures)",
+                           f"analysis {a['id']}")
 
 
 def owned_job(request, job_id):

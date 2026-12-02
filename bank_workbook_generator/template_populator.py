@@ -37,6 +37,7 @@ T_VINT_HDR, T_VINT_FIRST, T_VINT_LAST = 20, 21, 56     # vintage years 1991..202
 T_V1999, T_V2000 = 29, 30
 T_VTOT, T_BLANK, T_FOOT, T_SEC_HDR, T_SEC = 57, 58, 59, 60, 61
 TEMPLATE_FIRST_YEAR, TEMPLATE_LAST_YEAR = 1991, 2026
+LIQUID_COL = CI("V")                                     # PerformanceSummary LIQUID (%)
 
 # Approved §5a reconciliation formulas (headline row 6): whole eligible population of the
 # selected bank, using the template's own row key FOIA!AS (= PerformanceSummary!K2).
@@ -214,7 +215,10 @@ def rebuild_performance_summary(wb, lists, as_of, first_fy, log, bench=None):
             t = T[T_VINT_FIRST + (y - TEMPLATE_FIRST_YEAR)]
         vals = {1: y if i == 0 else f"=A{r - 1}+1", 2: f"=A{r}"}
         for c in BANK_COLS:
-            f = t.formula_at(c, r)
+            # P-03 (verified template defect, correction approved 2026-12-02): on the template's vintage rows 1991-1999
+            # column V (LIQUID %) holds the % Cum. Loss formula (1991-1998) or divides by the loan count L (1999); every
+            # vintage row takes the LIQUID formula of the template's own correct vintage rows (2000 onward) instead
+            f = (T[T_VINT_LAST] if c == LIQUID_COL else t).formula_at(c, r)
             vals[c] = _remove_na(f) if _is_formula(f) else f
         t.write(ws, r, vals, cols_with_values=set())
     # F4 Date exceptions row: the template's vintage-row formulas with "year of disbursement = row year" replaced by

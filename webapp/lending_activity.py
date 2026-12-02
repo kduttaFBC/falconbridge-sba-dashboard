@@ -314,14 +314,22 @@ DIMENSIONS = {"year", "quarter", "industry", "project_state", "borrower_state", 
               "rate_type", "size_band", "chargeoff_year", "chargeoff_quarter", "vintage", "industry_year", "under_350k"}
 
 
-def select(rows, status_map, dim, value):
-    """The loans behind one aggregate cell. Same population and definitions as compute(); unknown dimensions raise."""
+PERIOD_DIMS = ("year", "vintage", "quarter", "industry", "industry_year", "chargeoff_year", "chargeoff_quarter")
+
+
+def select(rows, status_map, dim, value, as_of=None):
+    """The loans behind one aggregate cell. Same population and definitions as compute(); unknown dimensions raise.
+    as_of: the release AsOfDate. D-01 (verified defect, 2026-12-02): compute() places loans disbursed after the AsOfDate
+    (and charge-offs dated after it) in Date exceptions, never in a period, industry total or charge-off period; with
+    as_of given, the drill-down of those cells applies the same rule, so its rows equal the figure on screen."""
     if dim not in DIMENSIONS:
         raise ValueError(f"unknown drill-down dimension {dim!r}")
     is_def = lambda r: status_map[r[C.F_LOAN_STATUS].strip()] == "CHGOFF"     # noqa: E731
     out = []
     for r in rows:
         d = parse_date(r[C.F_FIRST_DISBURSEMENT])
+        if as_of is not None and dim in PERIOD_DIMS and d > as_of:
+            continue                                     # a Date exception: in no period / industry total
         if dim in ("year", "vintage"):
             ok = str(d.year) == value
         elif dim == "quarter":
@@ -346,6 +354,8 @@ def select(rows, status_map, dim, value):
             else:
                 cd = parse_date(co)
                 ok = (str(cd.year) if dim == "chargeoff_year" else f"{cd.year}Q{quarter_of(cd)[1]}") == value
+                if as_of is not None and cd > as_of:
+                    ok = False                           # charge-off dated after the AsOfDate: Date exceptions
         else:
             field = {"processing": "ProcessingMethod", "business_age": "BusinessAge",
                      "rate_type": "FixedOrVariableInterestInd"}[dim]

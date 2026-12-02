@@ -80,6 +80,7 @@ def check_ps(gen, val):
     rg = {lab: r for r, lab in lg.items()}
     g, v = _cells(gen), _cells(val)
     last_year = max((int(lab.split("#")[0]) for lab in lv.values() if lab.split("#")[0].isdigit()), default=None)
+    last_row = next((r for r, lab in lv.items() if lab == f"{last_year}#1"), None)
     for ref, old in v.items():
         col, row = re.match(r"([A-Z]+)(\d+)", ref).groups()
         gr = rg.get(lv[int(row)])
@@ -94,6 +95,12 @@ def check_ps(gen, val):
             continue
         # the benchmark vintage total (row 20) now ends at the Date exceptions row instead of the last year row
         if isinstance(old, str) and no.replace(f"<{last_year}#1>", f"<{DC.LABEL}#1>") == nn:
+            continue
+        # P-03 (approved 2026-12-02): LIQUID (%) on a vintage-year row is exactly the template's own LIQUID formula of
+        # its last vintage row, translated to this row (with the documented F4 criteria)
+        if col == P03_COL and lv[int(row)].split("#")[0].isdigit() and last_row and \
+                any(norm(c, PS, lv) == nn for c in candidates(Translator(v[f"{col}{last_row}"], f"{col}{last_row}")
+                                                              .translate_formula(ref))):
             continue
         bad.append((PS, ref, old, new))
     dx = rg.get(f"{DC.LABEL}#1")
@@ -146,6 +153,9 @@ def check_foia(gen, val):
     return bad
 
 
+P03_COL = "V"
+# P-03 (approved 2026-12-02): % Cum. Loss and LIQUID (%) checked on every vintage row and the Date exceptions row
+P03_CHECKS = ("% Cum. Loss", "LIQUID (%)")
 NEW_VALIDATION_SECTIONS = ("Reconciliation (F5)",)
 NEW_VALIDATION_CHECKS = ("Date exceptions row",)
 F2_CHECKS = {"Avg. Loan Age (mths)": "Avg. Loan Age (mths) - active loans with a valid age"}
@@ -204,7 +214,8 @@ def check_validation(gen, val, gen_ps, val_ps, f3_cells):
     for k, q in rg.items():
         if not any(k[:1] == (sec,) or str(k[0]).startswith(sec) for sec in NEW_VALIDATION_SECTIONS) and \
                 (k[0], k[1]) not in {(rename(a) if a else a, F2_CHECKS.get(b, b)) for a, b, _ in rv} and \
-                not any(str(k[0]).startswith(x) for x in NEW_VALIDATION_CHECKS):
+                not any(str(k[0]).startswith(x) for x in NEW_VALIDATION_CHECKS) and \
+                not (k[1] in P03_CHECKS and str(k[0]).startswith("Vintage ")):
             bad.append(("Validation", f"row {q}", "unexpected new check", k))
     for ref, want in exp_f3.items():
         if gen[ref].value != want:
