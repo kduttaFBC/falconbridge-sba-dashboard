@@ -75,7 +75,24 @@ def _args(items, start):
     raise DateControlError("Unbalanced formula")
 
 
+_MEMO = None          # {(formula, fd, events): result} while apply_grids runs (Workstream B), otherwise None
+
+
 def add_criteria(formula, fd=True, events=True):
+    """add_criteria with per-generation memoisation: the rewrite is a pure text -> text function, and the template's
+    grids repeat the same formulas and arguments many thousands of times. The memo exists only during apply_grids and
+    is released afterwards; an error is never cached (it propagates as before)."""
+    memo = _MEMO
+    if memo is None:
+        return _add_criteria(formula, fd, events)
+    key = (formula, fd, events)
+    out = memo.get(key)
+    if out is None:
+        out = memo[key] = _add_criteria(formula, fd, events)
+    return out
+
+
+def _add_criteria(formula, fd=True, events=True):
     """mode 'valid': every SUMIFS / COUNTIFS with a vintage, PIF-year or charge-off-year criterion also requires the
     disbursement (and that event) on or before the AsOfDate. Returns (new formula, number of functions changed).
     SUMIF(range, crit, sum) on a vintage criterion is rewritten as the equivalent SUMIFS first."""
@@ -385,6 +402,15 @@ def charge_off_years(ws, first_dx="NB"):
 
 def apply_grids(wb, ps_info):
     """F2 / F4 on the generated copy. Returns a summary for the generation record."""
+    global _MEMO
+    _MEMO = {}
+    try:
+        return _apply_grids(wb, ps_info)
+    finally:
+        _MEMO = None
+
+
+def _apply_grids(wb, ps_info):
     import formula_alignment as FA
     out = {"PerformanceSummary": performance_summary(wb["PerformanceSummary"], ps_info)}
     charge_offs_by_vintage(wb["ChargeOffsByVintage"])

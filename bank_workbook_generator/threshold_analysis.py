@@ -463,8 +463,21 @@ def benchmark_view(tabs, sector_labels, last_year=C.TEMPLATE_HIDDEN_TAB_LAST_YEA
     return out
 
 
+_STATUS_MAPS = {}
+
+
 def status_map_from_template(path=C.TEMPLATE_PATH):
-    """The template's LoanStatus -> status group table (Lookup!J:K), read without loading the whole workbook."""
+    """The template's LoanStatus -> status group table (Lookup!J:K). Read once per process and template file version
+    (path, size, mtime); each caller receives its own copy (Workstream B: it was read twice per generation)."""
+    from pathlib import Path as _P
+    st = _P(path).stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _STATUS_MAPS:
+        _STATUS_MAPS[key] = _read_status_map(path)
+    return dict(_STATUS_MAPS[key])
+
+
+def _read_status_map(path):
     from openpyxl import load_workbook
     wb = load_workbook(path, read_only=True)
     out = {}

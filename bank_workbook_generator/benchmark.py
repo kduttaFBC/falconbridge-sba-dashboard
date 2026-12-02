@@ -14,6 +14,11 @@ Sector sheets: every SBA industry, all vintages (identical for every lender of a
 loans in the selected lender's industries (FalconBridge's industry-matched method; Orig_v2 Sector_Flag_All = "In").
 """
 import json
+import os
+import sys
+import time
+import uuid
+from array import array
 from collections import defaultdict
 from pathlib import Path
 
@@ -58,17 +63,101 @@ def threshold_label(threshold):
 
 
 _POPULATIONS = {}
+# Release-level disk copy of population() (Workstream B, 2026-12-01). A generation job runs in a fresh process, so the
+# in-memory copy above never helps it; without this every job under a horizon or a non-default threshold re-reads
+# about 630 MB of CSV. Format: one JSON header line, then the raw bytes of each array (no pickle). Valid only for the
+# same release folder, the same source files (name, size, mtime), POP_CACHE_VERSION, byte order and item sizes;
+# otherwise ignored and rebuilt. Written to a unique temporary file and renamed atomically, so a reader sees a
+# complete old or complete new file, never a partial one; concurrent writers produce identical content.
+POP_CACHE_VERSION = 1
+POP_CACHE_KEEP = 4                    # newest release population files kept (about 40 MB each); older ones removed
+POP_ARRAYS = ("ind", "year", "gross", "co", "flags", "appr")
+
+
+def _pop_cache_path(folder):
+    return C.CACHE_DIR / f"benchmark_population_{Path(folder).name}.bin"
+
+
+def _pop_meta_ok(meta, sig):
+    return (meta.get("version") == POP_CACHE_VERSION and meta.get("signature") == sig
+            and meta.get("byteorder") == sys.byteorder
+            and all(array(tc).itemsize == size for _, tc, size, _ in meta.get("arrays", [])))
+
+
+def load_population_cache(folder, sig):
+    """The cached population of this release, or None when absent, stale, truncated or unreadable."""
+    path = _pop_cache_path(folder)
+    try:
+        with open(path, "rb") as f:
+            meta = json.loads(f.readline())
+            if not _pop_meta_ok(meta, sig):
+                return None
+            pop = dict(meta["fields"])
+            for name, tc, _, nbytes in meta["arrays"]:
+                a = array(tc)
+                raw = f.read(nbytes)
+                if len(raw) != nbytes:
+                    return None
+                a.frombytes(raw)
+                pop[name] = a
+            if f.read(1):                                  # trailing bytes: not the file this header describes
+                return None
+        return pop
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def store_population_cache(folder, pop):
+    """Atomic write of the population cache, then removal of older release files beyond POP_CACHE_KEEP and of
+    temporary files left by interrupted writes. Any failure leaves generation unaffected (the cache is optional)."""
+    path = _pop_cache_path(folder)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        C.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        arrays = [(n, pop[n].typecode, pop[n].itemsize, len(pop[n]) * pop[n].itemsize) for n in POP_ARRAYS]
+        meta = {"version": POP_CACHE_VERSION, "signature": pop["signature"], "byteorder": sys.byteorder,
+                "arrays": arrays, "fields": {k: v for k, v in pop.items() if k not in POP_ARRAYS}}
+        with open(tmp, "wb") as f:
+            f.write(json.dumps(meta).encode("utf-8") + b"\n")
+            for n in POP_ARRAYS:
+                f.write(pop[n].tobytes())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return
+    prune_population_cache(keep=path)
+
+
+def prune_population_cache(keep=None):
+    try:
+        files = sorted(C.CACHE_DIR.glob("benchmark_population_*.bin"), key=lambda p: p.stat().st_mtime, reverse=True)
+        others = [f for f in files if f != keep]           # `keep` (the file just written) always counts as one
+        for old in others[max(0, POP_CACHE_KEEP - (len(others) < len(files))):]:
+            old.unlink()
+        for t in C.CACHE_DIR.glob("benchmark_population_*.tmp"):
+            if time.time() - t.stat().st_mtime > 3600:     # an interrupted write; never a file being written now
+                t.unlink()
+    except OSError:
+        pass
 
 
 def population(folder, progress=print):
     """The benchmark population of one release as compact arrays (one entry per loan, in file order), with the
     population counts. Kept in memory per process; about 32 MB for the 2026-06-30 release."""
-    from array import array
     files = source_files(folder)
     sig = [str(Path(folder).resolve())] + _files_signature(files)
     key = json.dumps(sig)
     if key in _POPULATIONS:
         return _POPULATIONS[key]
+    cached = load_population_cache(folder, sig)
+    if cached is not None:
+        _POPULATIONS[key] = cached
+        return cached
     progress("Reading the SBA benchmark population from the historical files (first use per release)...")
     pop = {"signature": sig, "files": [p.name for p in files], "industries": [], "ind": array("i"),
            "year": array("h"), "gross": array("q"), "co": array("q"), "flags": array("b"),
@@ -136,6 +225,7 @@ def population(folder, progress=print):
                     late_appr.append(pop["appr"][-1])
     pop.update(counts=dict(counts), as_of_values=sorted(as_of), late_vintage_loans=late, late_vintage_appr=late_appr)
     _POPULATIONS[key] = pop
+    store_population_cache(folder, pop)
     return pop
 
 
