@@ -766,16 +766,78 @@ def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
 _audit_lock = threading.Lock()
 
 
-def _audit_response(user, period, sel, section, payload, horz, threshold, source, context):
+def saved_source_problems(a, period, ext, rows):
+    """A saved analysis's audit download is rebuilt from the source release, so it is served only when that source is
+    provably the one the analysis was saved from: (1) every source file recorded at saving is present with the same
+    SHA-256 (analyses saved without hashes: same file names), and (2) the eligible and analysis populations rebuilt now
+    equal the counts frozen in the analysis. Returns (problems, verification text for the download)."""
+    b = SV.basis_of(a)
+    rec = [f for f in (b.get("release") or {}).get("files") or [] if f.get("name")]
+    cur = {f["name"]: f.get("sha256") for f in AN.dq_release(period).get("files", [])}
+    problems = []
+    if (b.get("release") or {}).get("period") not in (None, period):
+        problems.append(f"it was saved from release {b['release']['period']}, not {period}")
+    if not rec:
+        problems.append("its source files were not recorded when it was saved")
+    hashed = [f for f in rec if f.get("sha256")]
+    for f in rec:
+        if f["name"] not in cur:
+            problems.append(f"source file {f['name']} is no longer in the {period} release folder")
+        elif f.get("sha256") and f["sha256"] != cur[f["name"]]:
+            problems.append(f"source file {f['name']} has changed since the analysis was saved (SHA-256 differs)")
+    if set(cur) - {f["name"] for f in rec} and rec:
+        problems.append("the release folder holds source files that the analysis did not use: "
+                        + ", ".join(sorted(set(cur) - {f["name"] for f in rec})))
+    ident = a["payload"].get("identity") or {}
+    for key, n, what in (("eligible", len(ext["rows"]), "eligible loans"), ("in_horizon", len(rows), "analysis loans")):
+        if ident.get(key) is not None and ident[key] != n:
+            problems.append(f"the source now gives {n:,} {what}, the saved analysis {ident[key]:,}")
+    counts = f"{len(ext['rows']):,} eligible and {len(rows):,} analysis loans, equal to the saved counts"
+    if hashed and len(hashed) == len(rec):
+        note = (f"Verified: the {len(rec)} source file(s) of release {period} have the SHA-256 checksums recorded when "
+                f"the analysis was saved; {counts}.")
+    else:
+        # no (or incomplete) checksums recorded: names and counts are consistency checks, NOT proof of unchanged files
+        note = (f"NOT FULLY VERIFIABLE: this analysis was saved without SHA-256 checksums for "
+                f"{'any' if not hashed else 'all'} of its source files, so it cannot be proven that the release "
+                f"{period} files read now are the ones it was saved from. Only consistency checks were possible "
+                f"({len(hashed)} of {len(rec)} file(s) checksum-verified; file names identical; {counts}); these do not "
+                f"establish integrity as a checksum does.")
+    return problems, note
+
+
+def _audit_response(user, period, sel, section, payload, horz, threshold, source, context, saved=None):
     """Section-specific Excel audit download (webapp/audit_export.py): built on request for the signed-in owner,
-    one at a time, inside the memory guard; the temporary file is deleted after sending; never stored."""
+    one at a time, inside the memory guard; the temporary file is deleted after sending; never stored.
+    saved: the saved analysis - its frozen figures are reconciled only against the very source it was saved from.
+    Available in every access mode, public (no sign-in) included, by client decision 2026-12-02; never contains
+    borrower name, street, city or ZIP."""
     if section not in AX.SECTIONS:
         raise HTTPException(400, "Unknown audit section.")
     if payload.get("empty") or "bank" not in payload:
         raise HTTPException(409, "No loans in this analysis: there is nothing to audit.")
+    if section == "activity" and not payload.get("activity"):
+        raise HTTPException(409, "This saved analysis was saved before Lending Activity existed: it holds no Lending "
+                                 "Activity figures to reconcile. The other audit downloads are available.")
     ext, _ = AN.bank_data(period, sel)
     filt = bool(horz and horz.get("filter"))
     rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if filt else ext["rows"]
+    integrity = None
+    if saved is not None:
+        problems, note = saved_source_problems(saved, period, ext, rows)
+        if problems:
+            audit(user, "audit_download_refused_source", analysis=saved["id"], section=section, problems=problems)
+            raise HTTPException(409, "The audit download for this saved analysis was not produced: "
+                                     + "; ".join(problems) + ". Its saved figures are unchanged.")
+        integrity = note
+        changed = SV.version_changes(SV.basis_of(saved), AN.current_versions())
+        if changed:
+            source += "; versions changed since saving (a FAIL can reflect them): " + ", ".join(
+                f"{v['name']} saved {v['saved']}, now {v['current']}" for v in changed)
+        if section == "eligibility" and "eligibility" not in payload:
+            # saved before the reconciliation existed: derived now from the verified source (not a frozen figure)
+            payload = dict(payload, eligibility=AN.eligibility_for(period, sel, ext, rows, payload, horz, threshold))
+            source += "; eligibility reconciliation derived at download from the verified source (not saved)"
     records = len(ext["rows"]) + (len(ext.get("excluded_rows", [])) if section == "eligibility" else 0)
     g = MG.audit_check(records)
     if not g["ok"]:
@@ -791,7 +853,7 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
             labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
             tabs = GB.B.tables(AN.bench_data(period, threshold, horz if filt else None), labels, as_of.year)
         path, st = AX.build(section, payload, ext, rows, as_of, AN.status_map(), horz, threshold, tabs=tabs,
-                            source=source)
+                            source=source, integrity=integrity)
     finally:
         _audit_lock.release()
     audit(user, "audit_download", context=context, section=section, bank_name=sel["bank_name"],
@@ -825,6 +887,11 @@ def dashboard_audit(request: Request, period: str, name: str, state: str, sectio
 @app.get("/analyses/{analysis_id}/audit.xlsx")
 def analysis_audit(request: Request, analysis_id: str, section: str):
     user, a = owned_analysis(request, analysis_id)
+    problems = SV.integrity(a, jobs.load(a["job_id"]))
+    if problems:
+        audit(user, "audit_download_refused", analysis=a["id"], problems=problems)
+        raise HTTPException(409, "This saved analysis cannot be audited: " + "; ".join(problems) + ". The record has "
+                                 "not been changed.")
     c = a["criteria"]
     try:
         sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
@@ -833,7 +900,7 @@ def analysis_audit(request: Request, analysis_id: str, section: str):
         raise HTTPException(409, "The saved lender identity no longer resolves in this release.")
     return _audit_response(user, c["period"], sel, section, a["payload"], SV.basis_of(a)["horizon"],
                            a["payload"]["criteria"]["threshold"], f"Saved analysis {a['id']} (frozen figures)",
-                           f"analysis {a['id']}")
+                           f"analysis {a['id']}", saved=a)
 
 
 def owned_job(request, job_id):

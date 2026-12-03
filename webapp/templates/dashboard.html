@@ -259,7 +259,7 @@
     <table class="small elig"><thead><tr><th>Step</th><th class="num">Loans</th><th class="num">Original amount ($)</th><th>Notes</th></tr></thead><tbody>
       <tr><th>Lender records in the SBA FOIA release</th><td class="num">{{ "{:,}".format(el.source.loans) }}</td><td class="num">{{ "{:,.0f}".format(el.source.orig) }}</td><td>BankName, BankState, FDIC certificate and LocationIDs</td></tr>
       {% for x in el.exclusions %}{% for d in x.detail %}
-      <tr><td>&minus; {{ d.category }}</td><td class="num">{{ "{:,}".format(d.loans) }}</td><td class="num">{{ "{:,.0f}".format(d.orig) }}</td><td>{% if d.chargeoff %}Gross charge-offs ${{ "{:,.0f}".format(d.chargeoff) }}. {% endif %}{% if d.category.startswith("Missing") %}Disbursed (payoff or charge-off date present) but no disbursement date: excluded by the current rule; treatment awaits a FalconBridge decision.{% elif "COMMIT" in d.category %}Approved, never disbursed.{% endif %}</td></tr>
+      <tr><td>&minus; {{ d.category }}</td><td class="num">{{ "{:,}".format(d.loans) }}</td><td class="num">{{ "{:,.0f}".format(d.orig) }}</td><td>{% if d.chargeoff %}Gross charge-offs ${{ "{:,.0f}".format(d.chargeoff) }}. {% endif %}{% if d.category.startswith("Missing") %}Disbursed (payoff or charge-off date present) but no disbursement date: excluded by the current rule (under review).{% elif "COMMIT" in d.category %}Approved, never disbursed.{% endif %}</td></tr>
       {% endfor %}{% endfor %}
       <tr><th>= Eligible loans</th><td class="num"><strong>{{ "{:,}".format(el.eligible.loans) }}</strong></td><td class="num">{{ "{:,.0f}".format(el.eligible.orig) }}</td><td>{% if el.checks.source_minus_exclusions_equals_eligible %}Reconciles: records &minus; exclusions = eligible.{% else %}<strong>Does not reconcile.</strong>{% endif %}</td></tr>
       {% if el.outside_horizon.loans %}<tr><td>&minus; Approved outside the analysis horizon</td><td class="num">{{ "{:,}".format(el.outside_horizon.loans) }}</td><td class="num">{{ "{:,.0f}".format(el.outside_horizon.orig) }}</td><td>{{ jbase }}</td></tr>{% endif %}
@@ -277,7 +277,7 @@
       <table class="small"><thead><tr><th>LoanStatus</th><th class="num">Records</th><th class="num">Eligible</th><th>Group</th><th>Rule source</th></tr></thead><tbody>
       {% for s in el.status_map %}<tr><td>{{ s.status }}</td><td class="num">{{ "{:,}".format(s.records) }}</td><td class="num">{{ "{:,}".format(s.eligible) }}</td><td>{{ s.group }}</td><td>{{ s.source }}</td></tr>{% endfor %}
       </tbody></table></details>
-    {% else %}<p class="fine">This saved analysis was saved before the eligibility reconciliation existed; the eligibility audit download recomputes it from the current release files.</p>{% endif %}
+    {% else %}<p class="fine">This saved analysis was saved before the eligibility reconciliation existed; the eligibility audit download derives it from the release files of the period the analysis was saved from (see the audit downloads for what could be verified).</p>{% endif %}
   </section>
   {% endif %}
   {% if not frozen and not horizon_error %}
@@ -285,11 +285,14 @@
     <p class="fine">Each download holds the section's population and filters, every supporting loan record with the
       application's determinations, live formulas for every numerator, denominator and figure, and the application's
       figure beside each with a PASS / FAIL check.{% if saved %} Application values are this saved analysis's frozen figures.{% endif %}</p>
+    {% if saved %}{% set sf = (saved.basis.release or {}).files or [] %}{% if not sf or (sf | selectattr("sha256") | list | length) < (sf | length) %}
+    <p class="fine warn" id="audit-integrity"><strong>Source integrity not fully verifiable.</strong> This analysis was saved without SHA-256 checksums of its source files, so it cannot be proven that the release files read for an audit download are the ones it was saved from. Only file names and loan counts can be compared; these consistency checks are not equivalent to checksum verification. Each download states this.</p>
+    {% endif %}{% endif %}
     <div class="actions">{% for k, label in AUDIT_SECTIONS.items() %}<a class="button" href="{{ aurl }}section={{ k }}">{{ label }}</a>{% endfor %}</div>
   </section>
   {% endif %}
   <details class="card" id="trace-card"><summary><h2 class="inline-h">How each figure is calculated</h2> <span class="muted">requirement traceability</span></summary>
-    <table class="small"><thead><tr><th>Figure</th><th>FalconBridge workbook</th><th>Formula</th><th>Numerator</th><th>Denominator</th><th>Population</th><th>Default</th><th>Coverage</th><th>Approval evidence</th></tr></thead><tbody>
+    <table class="small"><thead><tr><th>Figure</th><th>FalconBridge workbook</th><th>Formula</th><th>Numerator</th><th>Denominator</th><th>Population</th><th>Default</th><th>Coverage</th><th>Basis</th></tr></thead><tbody>
     {% for e in TRACE %}<tr><td>{{ e.label }}</td><td>{{ e.workbook }}</td><td>{{ e.formula }}</td><td>{{ e.numerator }}</td><td>{{ e.denominator }}</td><td>{{ e.population }}</td><td>{{ e.default }}</td><td>{{ e.coverage }}</td><td>{{ e.approval }}</td></tr>{% endfor %}
     </tbody></table></details>
   <section class="card"><h2>Methodology disclosures</h2>

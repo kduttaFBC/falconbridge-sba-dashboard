@@ -317,6 +317,7 @@ def write_readme(wb, ctx, section, meta, calc_sheets):
             ("Lender", f"{c['bank_name']}, {c['bank_state']} (FDIC certificate {c.get('cert') or '-'}; "
                        f"LocationIDs {', '.join(c.get('location_ids') or []) or 'all'})"),
             ("SBA FOIA release", f"{c['period']} (AsOfDate {c['as_of']})"),
+            *([("Source integrity", meta["integrity"])] if meta.get("integrity") else []),
             ("Analysis horizon", (f"{h.get('label', '')}: loans approved {h.get('start')} to {h.get('end')}"
                                   if h.get("filter") else "Full history (every approval year)")),
             ("Size threshold", f"${ctx.t:,} (Standard: GrossApproval rounded to whole dollars > threshold)"),
@@ -342,7 +343,7 @@ def write_readme(wb, ctx, section, meta, calc_sheets):
                       "reference the numerator and denominator rows of the same line."),
              ("Filters", "Every criterion used, with its Loans column."),
              ("Methods", "Traceability: FalconBridge workbook requirement, formula, numerator, denominator, population, "
-                         "default definition, coverage and approval status of each figure."),
+                         "default definition, coverage and basis of each figure."),
              ("Privacy", "No borrower name, street, city or ZIP code is included. Loans are identified by the "
                          "application's stable reference. Confidential: FalconBridge internal use only."),
              ("Amounts", "Original approval amounts and gross charge-offs from the public SBA FOIA file; not current "
@@ -384,7 +385,7 @@ def write_filters(wb, ctx, extra=()):
 def write_methods(wb, section, extra_rows=()):
     ws = wb.create_sheet("Methods")
     heads = ["Key", "Figure", "FalconBridge workbook requirement", "Formula", "Numerator", "Denominator", "Population",
-             "Default definition", "Coverage", "Approval evidence", "Tracker"]
+             "Default definition", "Coverage", "Basis", "Requirement ID"]
     _header(ws, heads, [14, 30, 36, 50, 30, 30, 44, 30, 16, 60, 12])
     for e in TR.for_section(section):
         ws.append([e[k] for k in TR.FIELDS])
@@ -584,7 +585,7 @@ def sec_vintages(wb, ctx):
                 calc.bank_line(f"Vintage {row['year']}", hl, gl, _base(h, g) + [("vint", row["year"])], row,
                                keys=SHORT + ("age", "purch_pct"))
             calc.bank_line("Date exceptions (disbursed after the AsOfDate)", hl, gl, _base(h, g) + [("vint", DX)],
-                           blk["date_exceptions"], keys=SHORT)
+                           blk.get("date_exceptions"), keys=SHORT)          # absent in analyses saved before F4
     return ["Calc"]
 
 
@@ -624,7 +625,8 @@ def sec_status(wb, ctx):
         if not d:
             continue
         cases = [(str(y["year"]), y["year"], y["loans"], y["amount"]) for y in d["years"]]
-        cases.append(("Date exceptions", DX, d["date_exceptions"]["loans"], d["date_exceptions"]["amount"]))
+        dx = d.get("date_exceptions") or {}                            # absent in analyses saved before F4
+        cases.append(("Date exceptions", DX, dx.get("loans", "not recorded"), dx.get("amount", "not recorded")))
         for label, val, n, amt in cases:
             crit = base + [("group", "CHGOFF"), ("coyear", val)]
             calc.row(f"Charge-offs {label}", "Full history", gl, _crit_text(crit), "co_loans", "Charged-off loans (#)",
@@ -636,7 +638,7 @@ def sec_status(wb, ctx):
         crit = base + [("group", "CHGOFF"), ("coyear", "=")]
         calc.row("Charge-offs without ChargeOffDate", "Full history", gl, "status group CHGOFF; charge-off year blank",
                  "co_undated", "Charged-off loans without a date (#)", "COUNT, status group CHGOFF, no ChargeOffDate",
-                 countifs(ctx, crit), None, f"H{calc.r + 1}", d["undated"], "count", "H-03")
+                 countifs(ctx, crit), None, f"H{calc.r + 1}", d.get("undated", "not recorded"), "count", "H-03")
     return ["Calc"]
 
 
@@ -767,8 +769,10 @@ BUILDERS = {"eligibility": sec_eligibility, "headline": sec_headline, "vintages"
             "industries": sec_industries, "status": sec_status, "benchmark": sec_benchmark, "activity": sec_activity}
 
 
-def build(section, payload, ext, rows, as_of, status_map, horizon, threshold, tabs=None, source="Dashboard"):
-    """Writes the download to a temporary file and returns (path, stats). The caller deletes the file after sending."""
+def build(section, payload, ext, rows, as_of, status_map, horizon, threshold, tabs=None, source="Dashboard",
+          integrity=None):
+    """Writes the download to a temporary file and returns (path, stats). The caller deletes the file after sending.
+    integrity: a saved analysis's source-integrity statement (README, beside the release)."""
     if section not in BUILDERS:
         raise ValueError(f"unknown audit section {section!r}")
     if payload.get("empty"):
@@ -784,10 +788,13 @@ def build(section, payload, ext, rows, as_of, status_map, horizon, threshold, ta
     notes = [("Source of loan records", f"SBA 7(a) FOIA release {payload['criteria']['period']}, read now from the "
                                          "release files (the same records the application uses)")]
     if source != "Dashboard":
-        notes.append(("Saved analysis", "Application values are the figures frozen when the analysis was saved; the loan "
-                                        "records are read from the current release files. A FAIL means the release or "
-                                        "the method changed since saving."))
-    write_readme(wb, ctx, section, {"source": source, "notes": notes}, calc_sheets)
+        notes.append(("Saved analysis", "Application values are the figures frozen when the analysis was saved. The loan "
+                                        "records are read from the release the analysis was saved from, after checking "
+                                        "its source files and populations (see 'Source integrity': checksum-verified, "
+                                        "or NOT FULLY VERIFIABLE for analyses saved without checksums); the download "
+                                        "is refused when a check fails. A FAIL would mean a calculation method changed "
+                                        "since saving."))
+    write_readme(wb, ctx, section, {"source": source, "notes": notes, "integrity": integrity}, calc_sheets)
     f = tempfile.NamedTemporaryFile(prefix="audit_", suffix=".xlsx", delete=False)
     f.close()
     wb.save(f.name)

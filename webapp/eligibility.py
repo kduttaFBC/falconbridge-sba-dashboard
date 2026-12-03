@@ -24,11 +24,11 @@ DETAIL_ORDER = (COMMIT, MISSING_PIF, MISSING_CO, MISSING_OTHER)
 
 RULE_SOURCE = {
     "lookup": "FalconBridge workbook Lookup!J:K (status group)",
-    "COMMIT": "Excluded: no FirstDisbursementDate (application rule); FalconBridge's formulas also exclude "
-              "LoanStatus COMMIT",
-    "CANCLD": "Excluded: application rule; consistent with FalconBridge's FinWise loan sheet (no written approval located)",
-    "blank": "Excluded: application rule (no written approval located)",
-    "missing_fd": "Excluded: no FirstDisbursementDate (application rule; no written approval located)",
+    "COMMIT": "Excluded: no FirstDisbursementDate (application rule); the FalconBridge template's formulas also "
+              "exclude LoanStatus COMMIT",
+    "CANCLD": "Excluded: application rule (cancelled loans)",
+    "blank": "Excluded: application rule (no LoanStatus)",
+    "missing_fd": "Excluded: no FirstDisbursementDate (application rule)",
 }
 TEMPLATE_FIRST, TEMPLATE_LAST = C.TEMPLATE_HIDDEN_TAB_FIRST_YEAR, C.TEMPLATE_HIDDEN_TAB_LAST_YEAR
 

@@ -3,6 +3,7 @@ the generator's own modules - validation.Group through threshold_analysis.comput
 benchmark.tables / threshold_analysis.benchmark_view for the SBA benchmark - i.e. the same calculations as the
 workbook generated for the same criteria. This module only selects and arranges the values for display."""
 import threading
+from datetime import date
 from collections import OrderedDict
 
 from . import generator_bridge as GB
@@ -305,6 +306,19 @@ def empty_payload(period, sel, threshold, h, as_of, ext, excluded=None):
                                                 "rule": HZ.RULES["missing_approval_date"]},
                                    "undisbursed": DQ.undisbursed_in_window(dq_release(period), sel, h)},
             "calculation_version": CALC_VERSION}
+
+
+def eligibility_for(period, sel, ext, rows, payload, horz, threshold):
+    """Eligibility reconciliation of a saved analysis that predates it, derived from its (verified) source and its
+    FROZEN figures: the displayed totals it reconciles to are the saved ones, never recalculated."""
+    lists = S.build_lists(rows)
+    sector_labels = [s[0] for s in lists["sectors"]] + ([C.NA_SECTOR] if lists["na"] else [])
+    bp = payload.get("benchmark_population") or {}
+    if bp.get("loans") is None:
+        bp = dict(zip(("loans", "orig"), B.totals(bench_data(period, threshold, horz))))
+    as_of = date.fromisoformat(payload["criteria"]["as_of"])
+    return EL.reconcile(ext, rows, as_of, status_map(), horz, payload["bank"]["fy2000"]["total"]["total"],
+                        payload["benchmark"]["total"]["total"], (bp["loans"], bp["orig"]), sector_labels)
 
 
 def dq_release(period):

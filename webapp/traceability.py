@@ -1,9 +1,10 @@
 """Metric requirement traceability: for every figure the dashboard and the audit downloads show, its FalconBridge
-workbook requirement, formula, numerator, denominator, population, default definition, coverage and approval status.
+workbook requirement, formula, numerator, denominator, population, default definition, coverage and basis.
 
 Static registry (documentation only; no calculation reads it). Coverage: Complete | Partial | Missing | Defective |
-Dependent on unavailable data. Approval: the evidence actually located - code comments are not treated as client
-approval. Tracker IDs refer to reports/investigation_2026-12-02 (Requirements & Remediation Tracker)."""
+Dependent on unavailable data. Basis: the public-safe statement of where each definition comes from. The internal approval status (client
+decisions, evidence located) is kept in the private requirements tracker, never in the application: these texts are
+shown on the public site and in audit downloads. Requirement IDs are opaque references to that tracker."""
 VERSION = "traceability-1.0"
 
 BANK_POP = "Analysis population: the lender's eligible loans approved in the analysis horizon (Full history: all)"
@@ -13,8 +14,7 @@ SBA_POP = ("SBA 7(a) loans approved FY2000 onward, not CANCLD, with a FirstDisbu
 STATUS_DEF = "Defaulted = status group CHGOFF (LoanStatus CHGOFF or CLSLN, FalconBridge Lookup!J:K)"
 DATE_DEF = "Defaulted = ChargeOffDate present"
 TEMPLATE = "FalconBridge template formula"
-NA_NOTE = ("Includes NaicsDescription 'N/A' loans (application change §5a/§5b; original template excludes them from row "
-           "totals): no written client approval located - client decisions D-01/D-02")
+NA_NOTE = "Includes loans whose NaicsDescription is 'N/A' (the original template's row totals exclude them; disclosed)"
 
 # key, label, workbook requirement, formula, numerator, denominator, population, default, coverage, approval, tracker
 ENTRIES = [
@@ -22,19 +22,19 @@ ENTRIES = [
     ("eligible", "Eligible loans", "FOIA tab rows (template formulas exclude LoanStatus COMMIT)",
      "Lender records minus: LoanStatus blank; LoanStatus CANCLD; FirstDisbursementDate blank", "-", "-",
      "Lender's records in the SBA FOIA release (BankName, BankState, FDIC certificate, LocationIDs)", "-", "Complete",
-     "COMMIT: template criterion. CANCLD / blank status / blank disbursement date: application rules, consistent with "
-     "FalconBridge's FinWise loan sheet; no written approval located (decision D-04)", "E-01..E-03"),
+     "LoanStatus COMMIT: template criterion. LoanStatus CANCLD, blank LoanStatus, blank FirstDisbursementDate: "
+     "application rules (disclosed)", "E-01..E-03"),
     ("missing_fd", "Records without FirstDisbursementDate that carry a payoff or charge-off date", "-",
      "Excluded with the blank-FirstDisbursementDate rule; shown separately from undisbursed commitments", "-", "-",
-     "Excluded records", "-", "Partial", "Treatment pending client decision D-03 (disclosed, not changed)", "E-03"),
+     "Excluded records", "-", "Partial", "Excluded with the blank-FirstDisbursementDate rule (disclosed; under review)", "E-03"),
     ("analysis", "Analysis population", "-", "Eligible loans with ApprovalDate in the analysis horizon window", "-", "-",
      BANK_POP, "-", "Complete", "Application feature (analysis horizon)", "-"),
-    ("fy2000", "FY2000-onward comparison population", "Benchmark basis (Orig_v2: FY2000 onward)",
+    ("fy2000", "FY2000-onward comparison population", "Benchmark basis (FalconBridge benchmark workbook: FY2000 onward)",
      "Analysis population with ApprovalFiscalYear >= 2000", "-", "-", FY_POP, "-", "Complete",
-     "Benchmark basis recovered from the client's Orig_v2 workbook", "B-04"),
-    ("bench_population", "SBA benchmark population", "External Orig_v2 workbook (Combined_Sector / Combined_Vintage)",
+     "Benchmark comparison basis: FY2000 onward", "B-04"),
+    ("bench_population", "SBA benchmark population", "FalconBridge benchmark workbook (Combined_Sector / Combined_Vintage)",
      "SBA loans: ApprovalFiscalYear >= 2000, LoanStatus not CANCLD, FirstDisbursementDate present", "-", "-", SBA_POP,
-     DATE_DEF, "Complete", "Recovered from client Orig_v2; methodology PRELIMINARY pending FalconBridge sign-off (D-10)",
+     DATE_DEF, "Complete", "Benchmark methodology preliminary (under review)",
      "B-01"),
     ("template_method", "Original template headline (information)", "PerformanceSummary K6/M6/R6 = SUM(rows 21:56); "
      "S6/U6 numerators over every FOIA row", "K6 = COUNT of rows 1991-2026 with NaicsDescription <> 'N/A'; S6 = SUMIFS(O, "
@@ -54,7 +54,7 @@ ENTRIES = [
     ("age", "Average age of active loans (months)", "PerformanceSummary Q (FOIA!AT)",
      "SUM DATEDIF(FirstDisbursementDate, AsOfDate, 'm') / COUNT, active loans with a valid age",
      "Sum of valid ages", "Active loans with a valid age (disbursed on or before the AsOfDate)", BANK_POP, "-",
-     "Complete", TEMPLATE + " with data-quality controls F1/F2 (no client sign-off located)", "H-01"),
+     "Complete", TEMPLATE + " with data-quality controls F1/F2 (average over loans with a valid age)", "H-01"),
     ("chgoff", "Charged-off loans (#)", "PerformanceSummary R", "COUNT of status group CHGOFF", "-", "-", BANK_POP,
      STATUS_DEF, "Complete", TEMPLATE, "P-01"),
     ("chgoff_orig", "Original amount of charged-off loans ($)", "PerformanceSummary S numerator",
@@ -72,8 +72,8 @@ ENTRIES = [
      "Original amount, LoanStatus PURCH(NOT C/O)", "Original gross approval", BANK_POP, "-", "Complete", TEMPLATE, "P-01"),
     ("liquid_pct", "LIQUID (%)", "PerformanceSummary V", "SUM GrossApproval of LoanStatus LIQUID / orig",
      "Original amount, LoanStatus LIQUID", "Original gross approval", BANK_POP, "-",
-     "Complete (vintage rows 1991-1999 corrected)", "Verified template formula defect on vintage rows <= 1999 "
-     "(cumulative-loss formula / division by loan count); correction approved by the user 2026-12-02", "P-03"),
+     "Complete (vintage rows 1991-1999 corrected)", "Template LIQUID formula; vintage rows 1991-1999 corrected to it "
+     "(they held the cumulative-loss formula or divided by the loan count; correction approved 2026-12-02)", "P-03"),
     ("guar", "Original SBA-guaranteed approval ($)", "Threshold_Analysis (supporting)", "SUM SBAGuaranteedApproval",
      "-", "-", BANK_POP, "-", "Complete", "Application supporting measure", "-"),
     ("unguar", "Original unguaranteed approval ($)", "Threshold_Analysis (supporting)", "orig - guar",
@@ -95,7 +95,7 @@ ENTRIES = [
      "Enhancement beyond the original workbook (benchmark rule applied to the bank)", "B-02"),
     ("status", "Loan status table", "Status_by_Vintage (template shares omit active loans)",
      "COUNT / SUM GrossApproval by published LoanStatus", "-", "-", BANK_POP, "-", "Complete",
-     "Template Status_by_Vintage share definition pending client decision D-08 (not changed)", "P-05"),
+     "Template share definition retained (under review)", "P-05"),
     ("chgoff_year", "Charge-offs by year", "ChargeOffsByVintage / ChgOffs grids (FOIA!AQ)",
      "Status group CHGOFF by year of ChargeOffDate; after the AsOfDate -> Date exceptions; no date -> undated",
      "-", "-", BANK_POP, STATUS_DEF, "Complete", TEMPLATE, "H-03"),
@@ -107,21 +107,21 @@ ENTRIES = [
     ("sba_severity", "SBA % Loss Severity", "PerformanceSummary AF6",
      "SUMPRODUCT(industry severity, industry defaulted count) / SUM(defaulted count)",
      "Industry severities weighted by defaulted loan count", "Defaulted loan count", SBA_POP, DATE_DEF,
-     "Complete (faithful to template)", "Template construction differs from the bank's pooled severity; open client "
-     "question - decision D-13 (not changed)", "B-05"),
+     "Complete (faithful to template)", "Template construction: industry severities weighted by defaulted loan count "
+     "(under review)", "B-05"),
     ("sba_cum_loss", "SBA % Cum. Loss", "PerformanceSummary AG6", "AE6 x AF6", "SBA % Cum. Defaulted",
      "(product with SBA % Loss Severity)", SBA_POP, DATE_DEF, "Complete (faithful to template)",
-     "Template construction; pooled alternative is 0.15-0.18 pp lower - decision D-13 (not changed)", "B-05"),
+     "Template construction: SBA % Cum. Defaulted x SBA % Loss Severity (under review)", "B-05"),
     ("sba_cre", "SBA Non-CRE / CRE", "PerformanceSummary BH:CE (benchmark only)",
      "TermInMonths > 120 = CRE (term-based proxy, not collateral; term 0 = Non-CRE)", "-", "-", SBA_POP, DATE_DEF,
-     "Partial", "Benchmark rule from Orig_v2; bank-side split and Compare pending decision D-06", "B-03"),
+     "Partial", "Benchmark term-based rule; bank-side split not shown (under review)", "B-03"),
     ("comparison", "Bank vs SBA differences", "-", "Bank FY2000+ measure - SBA measure", "-", "-",
      FY_POP + " vs " + SBA_POP, "Bank: " + STATUS_DEF + "; SBA: " + DATE_DEF, "Partial",
-     "Default definitions differ (status vs date) - disclosed; decision D-07", "B-04"),
+     "Bank and SBA default definitions differ (status vs date) - disclosed", "B-04"),
     # ---------------- lending activity
     ("activity", "Lending activity (originations, charge-off events, industry x year)", "-",
      "By year/quarter of FirstDisbursementDate; disbursed after the AsOfDate -> Date exceptions", "-", "-", BANK_POP,
-     STATUS_DEF, "Complete", "Application feature; under-$350,000 KPI approved 2026-12-01 (strictly below)", "D-01"),
+     STATUS_DEF, "Complete", "Application feature; the under-$350,000 KPI counts loans strictly below $350,000", "D-01"),
 ]
 FIELDS = ("key", "label", "workbook", "formula", "numerator", "denominator", "population", "default", "coverage",
           "approval", "tracker")
