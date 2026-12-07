@@ -173,7 +173,7 @@
 <!-- ============================================================ Portfolio Analysis -->
 <div class="tab" id="tab-analysis">
   <div class="subnav">
-    <button type="button" data-sub="vintages">Vintages</button><button type="button" data-sub="industries">Industries</button><button type="button" data-sub="subprograms">Subprograms</button><button type="button" data-sub="staticpool">Static pool</button>
+    <button type="button" data-sub="vintages">Vintages</button><button type="button" data-sub="industries">Industries</button><button type="button" data-sub="subprograms">Subprograms</button><button type="button" data-sub="staticpool">Static pool</button><button type="button" data-sub="prepay">Prepayments &amp; liquidations</button>
     <span class="muted">Bank: {{ jbase }} (PerformanceSummary rows) &middot; SBA: industry-matched benchmark, {{ jfyb }}</span>
   </div>
   <div class="sub" id="sub-vintages">
@@ -192,6 +192,31 @@
   <div class="sub" id="sub-subprograms">
     <section class="card"><div class="sec-head"><h2>Subprograms</h2><span class="muted">FalconBridge display labels &middot; {{ jbase }}</span></div>
       <div id="t-sub"></div></section>
+  </div>
+  <div class="sub" id="sub-prepay">
+    <section class="card"><div class="sec-head"><h2>Prepayments, liquidations and loss severity by year</h2>
+      <span class="muted" id="pp-sub"></span></div>
+      <div id="pp-body">
+      <ul class="facts-list sp-defs">
+        <li><strong>Estimated opening balance</strong>: a running roll-forward of original gross amounts: prior year-end balance + loans first disbursed in the year &minus; loans charged off in the year &minus; loans paid in full in the year (original amounts; no scheduled paydown). It is not the loans’ current principal.</li>
+        <li><strong>Paid-in-full rate</strong>: original amount of loans paid in full in the year &divide; the estimated opening balance. Includes loans paid off at or after maturity.</li>
+        <li><strong>Liquidation rate</strong>: original amount of loans charged off in the year &divide; the estimated opening balance.</li>
+        <li><strong>Loss severity</strong>: gross charge-off amount &divide; original amount of the loans charged off in the year.</li>
+        <li><strong>SBA benchmark</strong>: <span id="pp-bdef"></span></li>
+      </ul>
+      <div class="grid2">
+        <figure class="chart"><figcaption>Paid-in-full rate <span>calendar year of the paid-in-full date</span></figcaption><div class="cv"><canvas id="c-pp-pif"></canvas></div></figure>
+        <figure class="chart"><figcaption>Liquidation rate <span>calendar year of the charge-off date</span></figcaption><div class="cv"><canvas id="c-pp-liq"></canvas></div></figure>
+      </div>
+      <ul class="facts-list caveat" id="pp-caveats"></ul>
+      </div>
+      <p class="limit" id="pp-limit" hidden></p>
+    </section>
+    <section class="card" id="pp-tables"><div class="sec-head"><h2>Annual figures</h2><span class="muted">bank and SBA benchmark &middot; original gross amounts</span></div>
+      <div class="tscroll" id="t-pp-year"></div>
+      <details><summary><strong>By industry, <span id="pp-ind-year"></span></strong> <span class="muted">(bank's industries with an opening balance)</span></summary><div class="tscroll" id="t-pp-ind"></div></details>
+      <details><summary><strong>Cumulative prepayment by vintage</strong> <span class="muted">(original amount of the vintage's loans paid in full &divide; the vintage's original amount)</span></summary><div class="tscroll" id="t-pp-cum"></div></details>
+    </section>
   </div>
   <div class="sub" id="sub-staticpool">
     <section class="card"><div class="sec-head"><h2>Static pool: timing of prepayments and losses by vintage</h2>
@@ -511,7 +536,7 @@
   function analysis() {
     document.querySelectorAll(".subnav button").forEach((b) => b.classList.toggle("on", b.dataset.sub === sub));
     document.querySelectorAll(".sub").forEach((s) => s.hidden = s.id !== "sub-" + sub);
-    if (sub === "vintages") vintages(); else if (sub === "industries") industries(); else if (sub === "staticpool") staticPool(); else subprograms();
+    if (sub === "vintages") vintages(); else if (sub === "industries") industries(); else if (sub === "staticpool") staticPool(); else if (sub === "prepay") prepay(); else subprograms();
   }
   function vintages() {
     const bv = B.full.total.vintage, sv = Object.fromEntries(BM.total.vintage.map((r) => [r.year, r]));
@@ -571,6 +596,57 @@
 
   // static pool (ChargeOffsByVintage): every figure comes from the payload; curves are the running totals computed
   // server-side, so nothing is calculated here. Colour follows the vintage (older = darker), never the selection.
+  // ------------------------------------------------------------ Prepayments & liquidations (webapp/prepayment.py)
+  const PPD = P.prepayment || null;
+  function prepay() {
+    const lim = document.getElementById("pp-limit"), body = document.getElementById("pp-body"), tabs = document.getElementById("pp-tables");
+    if (!PPD || !PPD.available) {
+      body.hidden = true; tabs.hidden = true; lim.hidden = false;
+      lim.textContent = !PPD ? "Prepayment and liquidation figures were not stored with this saved analysis (earlier dashboard version). Start a new analysis for the same criteria to see them."
+        : PPD.reason;
+      return;
+    }
+    body.hidden = false; tabs.hidden = false; lim.hidden = true;
+    const L_ = PPD.lender.rows, BMK = PPD.benchmark, BR = BMK ? BMK.rows : null;
+    const ylab = (r) => r.partial ? `${r.year} (${r.months} mo.)` : String(r.year);
+    document.getElementById("pp-sub").textContent = `bank: ${BASE}` + (BMK ? " · SBA: industry-matched benchmark, all approval years" : "");
+    document.getElementById("pp-bdef").textContent = BMK ? `all eligible SBA 7(a) loans in the bank's ${BMK.industries} industries (${int(BMK.loans)} loans), every approval year, the same calculations as the bank.`
+      : (PPD.benchmark_note || "not available.");
+    // charts start in 2006 (paid-in-full dates are complete from then); the table below keeps every year
+    const CH = L_.some((r) => !r.pif_dates_caveat) ? L_.filter((r) => !r.pif_dates_caveat) : L_;
+    const CB = BR ? BR.filter((r) => CH.some((x) => x.year === r.year)) : null;
+    const labels = CH.map(ylab);
+    const sets = (key) => [line("Bank", CH.map((r) => num(r[key])), BLUE)].concat(CB ? [line("SBA benchmark", CB.map((r) => num(r[key])), ORANGE, true)] : []);
+    chart("c-pp-pif", "line", labels, sets("pif_rate"), {fmt: pct});
+    chart("c-pp-liq", "line", labels, sets("liq_rate"), {fmt: pct});
+    const cav = [];
+    if (PPD.partial_year) cav.push(`${PPD.partial_year.year} covers ${PPD.partial_year.months} months (to ${C.as_of}); its rates are as observed and are not annualized.`);
+    if (L_.some((r) => r.pif_dates_caveat)) cav.push("The SBA data has no paid-in-full dates before 2005; loans paid off earlier carry a 2005 date. Paid-in-full rates up to 2005 (grey rows in the table; not charted) are therefore not meaningful, and opening balances in those years are overstated.");
+    cav.push("A loan disbursed and paid off (or charged off) in the same year counts in that year's rate but in no opening balance.");
+    cav.push("Annual figures only: multi-year (pooled) rates are pending FalconBridge's decision on how to combine years.");
+    const ck = PPD.lender.checks;
+    const dx = ck.dx_disbursed_after + ck.dx_pif_after + ck.dx_co_after;
+    if (dx) cav.push(`${int(dx)} date exception(s) of the bank (disbursement, payoff or charge-off dated after ${C.as_of}) are not counted in any year.`);
+    document.getElementById("pp-caveats").innerHTML = cav.map((t) => `<li>${esc(t)}</li>`).join("");
+    const bmap = BR ? Object.fromEntries(BR.map((r) => [r.year, r])) : {};
+    const head = ["Year", "Est. opening balance", "Paid in full ($)", "#", "Paid-in-full rate", "Charged off ($ orig.)", "#", "Liquidation rate", "Charge-off ($)", "Loss severity"]
+      .concat(BR ? ["SBA paid-in-full rate", "SBA liquidation rate", "SBA loss severity"] : []);
+    document.getElementById("t-pp-year").innerHTML = table(head, L_.slice().reverse().map((r) => {
+      const b = bmap[r.year] || {};
+      return {cls: r.pif_dates_caveat ? "muted" : "", cells: [esc(ylab(r)), money(r.opening), money(r.pif), int(r.pif_n), pct(r.pif_rate),
+        money(r.co), int(r.co_n), pct(r.liq_rate), money(r.co_amt), pct(r.severity)].concat(BR ? [pct(b.pif_rate), pct(b.liq_rate), pct(b.severity)] : [])};
+    }));
+    document.getElementById("pp-ind-year").textContent = String(PPD.last_complete_year);
+    document.getElementById("t-pp-ind").innerHTML = table(["Industry", "Est. opening balance", "Paid-in-full rate", "Liquidation rate", "Loss severity"]
+      .concat(BR ? ["SBA paid-in-full rate", "SBA liquidation rate", "SBA loss severity"] : []),
+      PPD.industries.map((r) => ({cells: [esc(ind(r.name)), money(r.opening), pct(r.pif_rate), pct(r.liq_rate), pct(r.severity)]
+        .concat(BR ? [pct(r.bench_pif_rate), pct(r.bench_liq_rate), pct(r.bench_severity)] : [])})));
+    document.getElementById("t-pp-cum").innerHTML = table(["Vintage", "# of loans", "Original amount", "Paid in full ($)", "Cumulative prepayment"]
+      .concat(BR ? ["SBA cumulative prepayment"] : []),
+      PPD.cumulative.slice().reverse().map((r) => ({cls: r.pif_dates_caveat ? "muted" : "", cells: [esc(yl(r.vintage)), int(r.loans), money(r.orig), money(r.pif), pct(r.cum_pif)]
+        .concat(BR ? [pct(r.bench_cum_pif)] : [])})));
+  }
+
   const SP = P.static_pool || null;
   let spSel = SP ? new Set(SP.default_vintages) : new Set(), spUnit = "pct";
   function spColor(y) {

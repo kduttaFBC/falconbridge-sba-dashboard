@@ -816,6 +816,10 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
         raise HTTPException(400, "Unknown audit section.")
     if payload.get("empty") or "bank" not in payload:
         raise HTTPException(409, "No loans in this analysis: there is nothing to audit.")
+    if section == "prepayment" and not (payload.get("prepayment") or {}).get("available"):
+        raise HTTPException(409, "This analysis holds no prepayment and liquidation figures (saved before the section "
+                                 "existed, or no loan disbursed by the reporting date). The other audit downloads are "
+                                 "available.")
     if section == "activity" and not payload.get("activity"):
         raise HTTPException(409, "This saved analysis was saved before Lending Activity existed: it holds no Lending "
                                  "Activity figures to reconcile. The other audit downloads are available.")
@@ -852,8 +856,11 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
         if section in ("eligibility", "benchmark"):
             labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
             tabs = GB.B.tables(AN.bench_data(period, threshold, horz if filt else None), labels, as_of.year)
+        release = None
+        if section == "prepayment" and (payload.get("prepayment") or {}).get("benchmark"):
+            release = AN.PP.release_grid(GB.periods()[period], progress=lambda *_: None)
         path, st = AX.build(section, payload, ext, rows, as_of, AN.status_map(), horz, threshold, tabs=tabs,
-                            source=source, integrity=integrity)
+                            source=source, integrity=integrity, release=release)
     finally:
         _audit_lock.release()
     audit(user, "audit_download", context=context, section=section, bank_name=sel["bank_name"],

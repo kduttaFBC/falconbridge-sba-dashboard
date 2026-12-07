@@ -11,6 +11,7 @@ from . import settings
 from . import eligibility as EL
 from . import insights as IN
 from . import lending_activity as LA
+from . import prepayment as PP
 from . import source_notes as SN
 from . import static_pool as SP
 
@@ -265,6 +266,7 @@ def _compute(period, sel, threshold, horz):
     payload["partial_year"] = partial_year(as_of)
     payload["static_pool"] = static_pool(rows, sector_labels, as_of, payload)
     payload["activity"] = LA.compute(rows, status_map(), as_of)        # Phase 1 lending activity (lending_activity.py)
+    payload["prepayment"] = prepayment(period, rows, as_of, horz)       # prepayment analytics (prepayment.py)
     payload["eligibility"] = EL.reconcile(ext, rows, as_of, status_map(), horz, bank["fy2000"]["total"]["total"],
                                           benchmark["total"]["total"], B.totals(bdata), sector_labels)
     payload["source_notes"] = SN.for_bank(period, sel["cert"], payload)
@@ -273,6 +275,18 @@ def _compute(period, sel, threshold, horz):
     payload["horizon_disclosure"] = horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of,
                                                        len(sector_labels))
     return payload
+
+
+def prepayment(period, rows, as_of, horz):
+    """Prepayment and liquidation section: the lender's eligible loans of the analysis (the rows the workbook's hidden
+    ChgOffs / CumPrepayments sheets use) and the client-confirmed industry-matched benchmark (all eligible SBA loans
+    in the lender's industries). The benchmark has no approval-date dimension, so it is shown for Full history only;
+    under an analysis horizon the lender cohort is shown alone (applying the horizon to this benchmark is open
+    decision U-7)."""
+    if horz.get("filter"):
+        return PP.panel(rows, as_of, None, benchmark_note="The industry-matched SBA benchmark for prepayments and "
+                        "liquidations is shown for Full history only.")
+    return PP.panel(rows, as_of, PP.release_grid(GB.periods()[period], progress=lambda *_: None))
 
 
 def horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of, n_industries):

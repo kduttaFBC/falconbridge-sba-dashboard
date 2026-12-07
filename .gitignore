@@ -5,6 +5,7 @@
 !/.gitignore
 !/.python-version
 !/README.md
+!/MASTER_EXECUTION_PLAN.md
 !/requirements-web.txt
 !/bank_workbook_generator/
 !/webapp/
@@ -25,6 +26,9 @@
 !/acceptance/audit/
 /acceptance/audit/*
 !/acceptance/audit/*.py
+!/acceptance/prepayment/
+/acceptance/prepayment/*
+!/acceptance/prepayment/*.py
 # intelligence layer: application source code only (*.py). Evidence packs, exports, claims, transcripts and any other
 # generated or confidential file under intelligence/ stay excluded.
 !/intelligence/

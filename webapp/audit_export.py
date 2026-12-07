@@ -34,7 +34,8 @@ SECTIONS = {"eligibility": "Eligibility and population reconciliation",
             "industries": "Industries",
             "status": "Loan status and charge-offs by year",
             "benchmark": "Bank vs SBA benchmark",
-            "activity": "Lending activity"}
+            "activity": "Lending activity",
+            "prepayment": "Prepayments, liquidations and loss severity"}
 DX = TA.DX
 HDR_FONT, HDR_FILL = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3864")
 BOLD = Font(bold=True)
@@ -138,6 +139,30 @@ LOAN_COLS = [
     ("asof", "AsOfDate", DATE, lambda c, r, e, i: _date(r, C.F_AS_OF)),
 ]
 COL = {k: get_column_letter(i + 1) for i, (k, *_rest) in enumerate(LOAN_COLS)}
+
+
+def _event_year(c, r, e, field):
+    """Prepayment engine convention (webapp/prepayment.py, validated F4 rule): the calendar year of the event when
+    the loan was disbursed on or before the AsOfDate and the event is on or before it; 'Date exceptions' when either
+    is after it; blank when there is no event date."""
+    if not e:
+        return None
+    ev = _date(r, field)
+    if ev is None:
+        return None
+    fd = S.parse_date(r[C.F_FIRST_DISBURSEMENT])
+    return DX if fd > c.as_of or ev > c.as_of else ev.year
+
+
+# columns written only in the sections that need them, after LOAN_COLS (the other sections' Loans sheets unchanged)
+SECTION_COLS = {"prepayment": [
+    ("pifyr", "Paid-in-full year (YEAR(PaidInFullDate), any status; after AsOfDate = Date exceptions)", None,
+     lambda c, r, e, i: _event_year(c, r, e, "PaidInFullDate")),
+    ("coyrall", "Charge-off year (YEAR(ChargeOffDate), any status; after AsOfDate = Date exceptions)", None,
+     lambda c, r, e, i: _event_year(c, r, e, "ChargeOffDate"))]}
+for _sec, _cols in SECTION_COLS.items():
+    for _j, (_k, *_rest) in enumerate(_cols):
+        COL[_k] = get_column_letter(len(LOAN_COLS) + _j + 1)
 FORBIDDEN_FIELDS = ("BorrName", "BorrStreet", "BorrCity", "BorrZip")
 
 
@@ -159,12 +184,13 @@ def _header(ws, names, widths=None):
 def write_loans(wb, ctx):
     ws = wb.create_sheet("Loans")
     ws.freeze_panes = "B2"
-    for i, (k, *_r) in enumerate(LOAN_COLS):
+    cols = LOAN_COLS + SECTION_COLS.get(getattr(ctx, "section", None), [])
+    for i, (k, *_r) in enumerate(cols):
         ws.column_dimensions[get_column_letter(i + 1)].width = 14
-    ws.append([_cell(ws, h, font=HDR_FONT) for _, h, _, _ in LOAN_COLS])
+    ws.append([_cell(ws, h, font=HDR_FONT) for _, h, _, _ in cols])
     for r, e, i in ctx.recs:
         row = []
-        for k, _, fmt, fn in LOAN_COLS:
+        for k, _, fmt, fn in cols:
             v = fn(ctx, r, e, i)
             if isinstance(v, (date, datetime)) and not fmt:
                 fmt = DATE
@@ -196,7 +222,7 @@ def sumifs(ctx, col, crit):
 
 
 def _crit_text(crit):
-    names = {k: h for k, h, _, _ in LOAN_COLS}
+    names = {k: h for k, h, _, _ in LOAN_COLS + [c for v in SECTION_COLS.values() for c in v]}
     return "; ".join(f"{names[k].split(' (')[0]} = {v}" for k, v in crit)
 
 
@@ -765,12 +791,113 @@ def sec_activity(wb, ctx):
     return ["Calc"]
 
 
+def sec_prepayment(wb, ctx):
+    """Prepayment engine (webapp/prepayment.py), client-confirmed methodology. Bank: every figure recomputed from the
+    Loans sheet; the opening balance is recomputed in closed form (originations - payoffs - charge-offs dated before
+    the year), an independent check of the application's roll-forward. SBA benchmark: the release's industry x year
+    aggregates for the bank's industries (sheet Benchmark_grid; SBA loan-level rows are not exported)."""
+    calc = Calc(wb, ctx)
+    _population_lines(calc, ctx)
+    pp = ctx.p.get("prepayment") or {}
+    if not pp.get("available"):
+        return ["Calc"]
+    base = [("inh", "Y")]
+    yr = lambda r: "Annual " + (f"{r['year']} ({r['months']} months, not annualized)" if r["partial"] else str(r["year"]))
+
+    def year_lines(rows, pre, comp, label_side, trace):
+        for r in rows:
+            y, w = r["year"], {}
+            line = f"{label_side}: {yr(r)}"
+            for k, lab, kind, f in comp(y):
+                w[k] = calc.row(line, pre, "", f"{label_side}; year {y}", k, lab, lab, f, None, f"H{calc.r + 1}",
+                                calc._app(r, k), kind, trace)
+            for k, lab, n_, d_ in (("pif_rate", "Paid-in-full rate", "pif", "opening"),
+                                   ("liq_rate", "Liquidation rate", "co", "opening"),
+                                   ("severity", "Loss severity", "co_amt", "co")):
+                rr = calc.r + 1
+                calc.row(line, pre, "", f"{label_side}; year {y}", k, lab, f"{n_} / {d_}", f"J{w[n_]}", f"J{w[d_]}",
+                         f'IF(I{rr}=0,"n/a",H{rr}/I{rr})', calc._app(r, k), "ratio", trace)
+
+    def bank_comp(y):
+        return [("orig", "Originated in the year ($)", "amount", sumifs(ctx, "gross", base + [("vint", y)])),
+                ("pif", "Paid in full in the year ($ original)", "amount", sumifs(ctx, "gross", base + [("pifyr", y)])),
+                ("pif_n", "Paid in full in the year (#)", "count", countifs(ctx, base + [("pifyr", y)])),
+                ("co", "Charged off in the year ($ original)", "amount", sumifs(ctx, "gross", base + [("coyrall", y)])),
+                ("co_n", "Charged off in the year (#)", "count", countifs(ctx, base + [("coyrall", y)])),
+                ("co_amt", "Gross charge-off amount in the year ($)", "amount",
+                 sumifs(ctx, "coamt", base + [("coyrall", y)])),
+                ("opening", "Estimated opening balance ($): originated - paid in full - charged off, before the year",
+                 "amount", f"{sumifs(ctx, 'gross', base + [('vint', f'<{y}')])}-"
+                           f"{sumifs(ctx, 'gross', base + [('pifyr', f'<{y}')])}-"
+                           f"{sumifs(ctx, 'gross', base + [('coyrall', f'<{y}')])}")]
+    year_lines(pp["lender"]["rows"], "Analysis population", bank_comp, "Bank", "PREPAY")
+    for c in pp.get("cumulative", []):
+        v, w = c["vintage"], {}
+        for k, lab, f in (("orig", "Vintage original amount ($)", sumifs(ctx, "gross", base + [("vint", v)])),
+                          ("pif", "Paid in full to date ($ original)",
+                           sumifs(ctx, "gross", base + [("vint", v), ("pifyr", ">0")]))):
+            w[k] = calc.row(f"Bank: vintage {v}", "Analysis population", "", f"vintage {v}", k, lab, lab, f, None,
+                            f"H{calc.r + 1}", calc._app(c, k), "amount", "PREPAY")
+        rr = calc.r + 1
+        calc.row(f"Bank: vintage {v}", "Analysis population", "", f"vintage {v}", "cum_pif", "Cumulative prepayment",
+                 "pif / orig", f"J{w['pif']}", f"J{w['orig']}", f'IF(I{rr}=0,"n/a",H{rr}/I{rr})',
+                 calc._app(c, "cum_pif"), "ratio", "PREPAY")
+    if pp.get("benchmark") and getattr(ctx, "release", None):
+        ws = wb.create_sheet("Benchmark_grid")
+        _header(ws, ["Industry", "Year", "Originated ($)", "Paid in full ($ original)", "Paid in full (#)",
+                     "Charged off ($ original)", "Charged off (#)", "Gross charge-off ($)", "Loans"],
+                [44, 8, 18, 18, 10, 18, 10, 18, 10])
+        names = sorted({r[C.F_SECTOR] for r in ctx.rows})
+        n = 0
+        for name in names:
+            g = ctx.release["industries"].get(name)
+            if not g:
+                continue
+            for y in sorted({*g["orig"], *g["pif"], *g["co"]}):
+                ws.append([name, y, g["orig"].get(y, 0.0), g["pif"].get(y, 0.0), g["pif_n"].get(y, 0),
+                           g["co"].get(y, 0.0), g["co_n"].get(y, 0), g["co_amt"].get(y, 0.0),
+                           g["orig_n"].get(y, 0)])
+                n += 1
+        R = lambda col: f"Benchmark_grid!${col}$2:${col}${n + 1}"     # noqa: E731
+
+        def bench_comp(y):
+            s_ = lambda col, op="": f'SUMIFS({R(col)},{R("B")},"{op}{y}")' if op else f"SUMIFS({R(col)},{R('B')},{y})"
+            return [("orig", "Originated in the year ($)", "amount", s_("C")),
+                    ("pif", "Paid in full in the year ($ original)", "amount", s_("D")),
+                    ("pif_n", "Paid in full in the year (#)", "count", s_("E")),
+                    ("co", "Charged off in the year ($ original)", "amount", s_("F")),
+                    ("co_n", "Charged off in the year (#)", "count", s_("G")),
+                    ("co_amt", "Gross charge-off amount in the year ($)", "amount", s_("H")),
+                    ("opening", "Estimated opening balance ($): originated - paid in full - charged off, before the "
+                                "year", "amount", f"{s_('C', '<')}-{s_('D', '<')}-{s_('F', '<')}")]
+        year_lines(pp["benchmark"]["rows"], "SBA benchmark: all eligible SBA 7(a) loans in the bank's industries",
+                   bench_comp, "SBA benchmark", "PREPAY")
+    ctx.methods_extra = [
+        ("prepay", "Estimated opening balance", "ChgOffs_byNAICs&ChgOffYr C:AM (balance at year-end)",
+         "prior year-end + originated - charged off - paid in full (original amounts)", "-", "-",
+         "Analysis population / SBA benchmark", "-", "Complete", "Client-confirmed 2026-12-06 (C-2)", "PREPAY"),
+        ("pif_rate", "Paid-in-full rate", "ChgOffs CC:DM", "PIF original (year) / opening balance",
+         "PIF original", "Opening balance", "as above", "-", "Complete", "C-1, C-3; includes payoffs at maturity",
+         "PREPAY"),
+        ("liq_rate", "Liquidation rate", "ChgOffs JW:LG", "charge-off original (year) / opening balance",
+         "Charge-off original", "Opening balance", "as above", "Charge-off date, any status", "Complete", "C-5",
+         "PREPAY"),
+        ("severity", "Loss severity", "ChgOffs LM:MW", "gross charge-off / charge-off original", "Gross charge-off",
+         "Charge-off original", "as above", "-", "Complete", "C-6", "PREPAY"),
+        ("cum_pif", "Cumulative prepayment", "CumPrepayments CE:DN", "vintage PIF original / vintage original",
+         "PIF original of the vintage", "Vintage original", "as above", "-", "Complete", "C-4", "PREPAY"),
+        ("partial", "Partial year", "-", "as observed, not annualized", "-", "-", "-", "-", "Complete", "C-7",
+         "PREPAY")]
+    return ["Calc"]
+
+
 BUILDERS = {"eligibility": sec_eligibility, "headline": sec_headline, "vintages": sec_vintages,
-            "industries": sec_industries, "status": sec_status, "benchmark": sec_benchmark, "activity": sec_activity}
+            "industries": sec_industries, "status": sec_status, "benchmark": sec_benchmark, "activity": sec_activity,
+            "prepayment": sec_prepayment}
 
 
 def build(section, payload, ext, rows, as_of, status_map, horizon, threshold, tabs=None, source="Dashboard",
-          integrity=None):
+          integrity=None, release=None):
     """Writes the download to a temporary file and returns (path, stats). The caller deletes the file after sending.
     integrity: a saved analysis's source-integrity statement (README, beside the release)."""
     if section not in BUILDERS:
@@ -779,11 +906,13 @@ def build(section, payload, ext, rows, as_of, status_map, horizon, threshold, ta
         raise ValueError("no loans in the analysis: nothing to audit")
     ctx = Ctx(payload, ext, rows, as_of, status_map, horizon, threshold, include_excluded=section == "eligibility")
     ctx.tabs = tabs
+    ctx.section = section
+    ctx.release = release                      # prepayment: the release's industry grid (webapp/prepayment.py)
     wb = Workbook(write_only=True)
     write_loans(wb, ctx)
     calc_sheets = BUILDERS[section](wb, ctx)
     write_filters(wb, ctx)
-    extra = []
+    extra = getattr(ctx, "methods_extra", [])
     write_methods(wb, section, extra)
     notes = [("Source of loan records", f"SBA 7(a) FOIA release {payload['criteria']['period']}, read now from the "
                                          "release files (the same records the application uses)")]
