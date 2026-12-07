@@ -6,6 +6,7 @@ time) -> download; analyses can be saved and reopened. Every figure and workbook
 modules. No Microsoft 365 sign-in, external distribution or hosting in this phase.
 """
 import json
+from datetime import date
 import re
 import hashlib
 import hmac
@@ -24,9 +25,12 @@ from fastapi import FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import analysis as AN
+from . import audit_export as AX
+from . import traceability as TR
 from intelligence import cleanroom_foia as CR
 
 from . import claims_assessment as CA
@@ -45,6 +49,8 @@ settings.check_app_data_location()
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.globals["environment"] = settings.environment     # header / footer wording (local vs hosted)
+templates.env.globals["TRACE"] = TR.REGISTRY                      # metric traceability (documentation only)
+templates.env.globals["AUDIT_SECTIONS"] = AX.SECTIONS
 app = FastAPI(title="FalconBridge SBA FOIA - preliminary", docs_url=None, redoc_url=None, openapi_url=None)
 class HostCheck(TrustedHostMiddleware):
     """Host-header check for every route except /healthz, which a hosting platform's health checker may call with an
@@ -705,7 +711,10 @@ def _loans_json(user, period, sel, dim, value, displayed_activity, context, horz
     ext, _ = AN.bank_data(period, sel)
     rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz and horz.get("filter") else ext["rows"]
     sm = AN.status_map()
-    data = LA.loan_rows(LA.select(rows, sm, dim, value), sm)
+    shown_as_of = (displayed_activity or {}).get("as_of")
+    as_of = date.fromisoformat(shown_as_of) if shown_as_of else GB.S.snapshot_as_of(
+        GB.S.build_lists(ext["rows"])["as_of_values"], GB.period_date(period))
+    data = LA.loan_rows(LA.select(rows, sm, dim, value, as_of=as_of), sm)
     agg = LA.aggregate(displayed_activity, dim, value)
     checks = LA.reconcile(data["totals"], agg)
     audit(user, "loan_drilldown", context=context, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
@@ -752,6 +761,146 @@ def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
     # approval window as saved (its frozen dates; never resolved again)
     return _loans_json(user, c["period"], sel, dim, value, a["payload"].get("activity"), f"analysis {a['id']}",
                        SV.basis_of(a)["horizon"])
+
+
+_audit_lock = threading.Lock()
+
+
+def saved_source_problems(a, period, ext, rows):
+    """A saved analysis's audit download is rebuilt from the source release, so it is served only when that source is
+    provably the one the analysis was saved from: (1) every source file recorded at saving is present with the same
+    SHA-256 (analyses saved without hashes: same file names), and (2) the eligible and analysis populations rebuilt now
+    equal the counts frozen in the analysis. Returns (problems, verification text for the download)."""
+    b = SV.basis_of(a)
+    rec = [f for f in (b.get("release") or {}).get("files") or [] if f.get("name")]
+    cur = {f["name"]: f.get("sha256") for f in AN.dq_release(period).get("files", [])}
+    problems = []
+    if (b.get("release") or {}).get("period") not in (None, period):
+        problems.append(f"it was saved from release {b['release']['period']}, not {period}")
+    if not rec:
+        problems.append("its source files were not recorded when it was saved")
+    hashed = [f for f in rec if f.get("sha256")]
+    for f in rec:
+        if f["name"] not in cur:
+            problems.append(f"source file {f['name']} is no longer in the {period} release folder")
+        elif f.get("sha256") and f["sha256"] != cur[f["name"]]:
+            problems.append(f"source file {f['name']} has changed since the analysis was saved (SHA-256 differs)")
+    if set(cur) - {f["name"] for f in rec} and rec:
+        problems.append("the release folder holds source files that the analysis did not use: "
+                        + ", ".join(sorted(set(cur) - {f["name"] for f in rec})))
+    ident = a["payload"].get("identity") or {}
+    for key, n, what in (("eligible", len(ext["rows"]), "eligible loans"), ("in_horizon", len(rows), "analysis loans")):
+        if ident.get(key) is not None and ident[key] != n:
+            problems.append(f"the source now gives {n:,} {what}, the saved analysis {ident[key]:,}")
+    counts = f"{len(ext['rows']):,} eligible and {len(rows):,} analysis loans, equal to the saved counts"
+    if hashed and len(hashed) == len(rec):
+        note = (f"Verified: the {len(rec)} source file(s) of release {period} have the SHA-256 checksums recorded when "
+                f"the analysis was saved; {counts}.")
+    else:
+        # no (or incomplete) checksums recorded: names and counts are consistency checks, NOT proof of unchanged files
+        note = (f"NOT FULLY VERIFIABLE: this analysis was saved without SHA-256 checksums for "
+                f"{'any' if not hashed else 'all'} of its source files, so it cannot be proven that the release "
+                f"{period} files read now are the ones it was saved from. Only consistency checks were possible "
+                f"({len(hashed)} of {len(rec)} file(s) checksum-verified; file names identical; {counts}); these do not "
+                f"establish integrity as a checksum does.")
+    return problems, note
+
+
+def _audit_response(user, period, sel, section, payload, horz, threshold, source, context, saved=None):
+    """Section-specific Excel audit download (webapp/audit_export.py): built on request for the signed-in owner,
+    one at a time, inside the memory guard; the temporary file is deleted after sending; never stored.
+    saved: the saved analysis - its frozen figures are reconciled only against the very source it was saved from.
+    Available in every access mode, public (no sign-in) included, by client decision 2026-12-02; never contains
+    borrower name, street, city or ZIP."""
+    if section not in AX.SECTIONS:
+        raise HTTPException(400, "Unknown audit section.")
+    if payload.get("empty") or "bank" not in payload:
+        raise HTTPException(409, "No loans in this analysis: there is nothing to audit.")
+    if section == "activity" and not payload.get("activity"):
+        raise HTTPException(409, "This saved analysis was saved before Lending Activity existed: it holds no Lending "
+                                 "Activity figures to reconcile. The other audit downloads are available.")
+    ext, _ = AN.bank_data(period, sel)
+    filt = bool(horz and horz.get("filter"))
+    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if filt else ext["rows"]
+    integrity = None
+    if saved is not None:
+        problems, note = saved_source_problems(saved, period, ext, rows)
+        if problems:
+            audit(user, "audit_download_refused_source", analysis=saved["id"], section=section, problems=problems)
+            raise HTTPException(409, "The audit download for this saved analysis was not produced: "
+                                     + "; ".join(problems) + ". Its saved figures are unchanged.")
+        integrity = note
+        changed = SV.version_changes(SV.basis_of(saved), AN.current_versions())
+        if changed:
+            source += "; versions changed since saving (a FAIL can reflect them): " + ", ".join(
+                f"{v['name']} saved {v['saved']}, now {v['current']}" for v in changed)
+        if section == "eligibility" and "eligibility" not in payload:
+            # saved before the reconciliation existed: derived now from the verified source (not a frozen figure)
+            payload = dict(payload, eligibility=AN.eligibility_for(period, sel, ext, rows, payload, horz, threshold))
+            source += "; eligibility reconciliation derived at download from the verified source (not saved)"
+    records = len(ext["rows"]) + (len(ext.get("excluded_rows", [])) if section == "eligibility" else 0)
+    g = MG.audit_check(records)
+    if not g["ok"]:
+        audit(user, "audit_download_refused_memory", section=section, bank_name=sel["bank_name"], **g)
+        raise HTTPException(503, f"The audit download needs about {g['estimate_mib']} MiB and the server cannot safely "
+                                 "provide it now. Please try again in a few minutes.")
+    if not _audit_lock.acquire(blocking=False):
+        raise HTTPException(429, "Another audit download is being prepared. Please try again in a moment.")
+    try:
+        as_of = date.fromisoformat(payload["criteria"]["as_of"])
+        tabs = None
+        if section in ("eligibility", "benchmark"):
+            labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
+            tabs = GB.B.tables(AN.bench_data(period, threshold, horz if filt else None), labels, as_of.year)
+        path, st = AX.build(section, payload, ext, rows, as_of, AN.status_map(), horz, threshold, tabs=tabs,
+                            source=source, integrity=integrity)
+    finally:
+        _audit_lock.release()
+    audit(user, "audit_download", context=context, section=section, bank_name=sel["bank_name"],
+          bank_state=sel["bank_state"], records=st["loans"])
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", sel["bank_name"]).strip("_")
+    return FileResponse(path, filename=f"Audit_{section}_{stem}_{as_of:%Y%m%d}.xlsx",
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        background=BackgroundTask(os.unlink, path))
+
+
+@app.get("/dashboard/audit.xlsx")
+def dashboard_audit(request: Request, period: str, name: str, state: str, section: str, cert: str = "",
+                    loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "", hstart: str = "",
+                    hend: str = "", hpin: str = ""):
+    user = current_user(request)
+    valid_period(period)
+    t, terr = AN.parse_threshold(threshold)
+    t = GB.GC.BENCHMARK_STANDARD_MIN if terr else t
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        raise HTTPException(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}")
+    payload = AN.compute(period, sel, t, h)
+    return _audit_response(user, period, sel, section, payload, h, t, "Dashboard (current calculation)", "dashboard")
+
+
+@app.get("/analyses/{analysis_id}/audit.xlsx")
+def analysis_audit(request: Request, analysis_id: str, section: str):
+    user, a = owned_analysis(request, analysis_id)
+    problems = SV.integrity(a, jobs.load(a["job_id"]))
+    if problems:
+        audit(user, "audit_download_refused", analysis=a["id"], problems=problems)
+        raise HTTPException(409, "This saved analysis cannot be audited: " + "; ".join(problems) + ". The record has "
+                                 "not been changed.")
+    c = a["criteria"]
+    try:
+        sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
+                         c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
+    except GB.SelectionError:
+        raise HTTPException(409, "The saved lender identity no longer resolves in this release.")
+    return _audit_response(user, c["period"], sel, section, a["payload"], SV.basis_of(a)["horizon"],
+                           a["payload"]["criteria"]["threshold"], f"Saved analysis {a['id']} (frozen figures)",
+                           f"analysis {a['id']}", saved=a)
 
 
 def owned_job(request, job_id):

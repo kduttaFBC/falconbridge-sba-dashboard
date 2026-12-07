@@ -3,10 +3,12 @@ the generator's own modules - validation.Group through threshold_analysis.comput
 benchmark.tables / threshold_analysis.benchmark_view for the SBA benchmark - i.e. the same calculations as the
 workbook generated for the same criteria. This module only selects and arranges the values for display."""
 import threading
+from datetime import date
 from collections import OrderedDict
 
 from . import generator_bridge as GB
 from . import settings
+from . import eligibility as EL
 from . import insights as IN
 from . import lending_activity as LA
 from . import source_notes as SN
@@ -17,7 +19,7 @@ _lock = threading.Lock()
 _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), OrderedDict()
 _dq_cache = {}
 _status_map = None
-CALC_VERSION = "dashboard-1.3 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6)
+CALC_VERSION = "dashboard-1.4 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6); 1.4: eligibility and population reconciliation section (disclosure only)
 
 
 def _lru(cache, key, make, size):
@@ -92,7 +94,8 @@ def bank_data(period, sel):
     def make():
         folder = GB.periods()[period]
         ext = S.extract_bank(sel["bank_name"], sel["bank_state"], folder, cert=sel["cert"] or None,
-                             location_ids=sel["location_ids"])
+                             location_ids=sel["location_ids"], with_excluded=True)   # eligibility reconciliation
+        ext["excluded_rows"] = EL.compact(ext["excluded_rows"], LA.loan_ref)          # web memory: needed fields only
         lists = S.build_lists(ext["rows"])
         unknown = sorted({r[C.F_LOAN_STATUS].strip() for r in ext["rows"]} - set(status_map()))
         if unknown:
@@ -262,6 +265,8 @@ def _compute(period, sel, threshold, horz):
     payload["partial_year"] = partial_year(as_of)
     payload["static_pool"] = static_pool(rows, sector_labels, as_of, payload)
     payload["activity"] = LA.compute(rows, status_map(), as_of)        # Phase 1 lending activity (lending_activity.py)
+    payload["eligibility"] = EL.reconcile(ext, rows, as_of, status_map(), horz, bank["fy2000"]["total"]["total"],
+                                          benchmark["total"]["total"], B.totals(bdata), sector_labels)
     payload["source_notes"] = SN.for_bank(period, sel["cert"], payload)
     payload["insights"] = IN.build(payload)          # presentation rules over the figures above
     payload["data_quality"] = data_quality(period, sel, rows_all, as_of, horz, rows)    # disclosure (data_quality.py)
@@ -301,6 +306,19 @@ def empty_payload(period, sel, threshold, h, as_of, ext, excluded=None):
                                                 "rule": HZ.RULES["missing_approval_date"]},
                                    "undisbursed": DQ.undisbursed_in_window(dq_release(period), sel, h)},
             "calculation_version": CALC_VERSION}
+
+
+def eligibility_for(period, sel, ext, rows, payload, horz, threshold):
+    """Eligibility reconciliation of a saved analysis that predates it, derived from its (verified) source and its
+    FROZEN figures: the displayed totals it reconciles to are the saved ones, never recalculated."""
+    lists = S.build_lists(rows)
+    sector_labels = [s[0] for s in lists["sectors"]] + ([C.NA_SECTOR] if lists["na"] else [])
+    bp = payload.get("benchmark_population") or {}
+    if bp.get("loans") is None:
+        bp = dict(zip(("loans", "orig"), B.totals(bench_data(period, threshold, horz))))
+    as_of = date.fromisoformat(payload["criteria"]["as_of"])
+    return EL.reconcile(ext, rows, as_of, status_map(), horz, payload["bank"]["fy2000"]["total"]["total"],
+                        payload["benchmark"]["total"]["total"], (bp["loans"], bp["orig"]), sector_labels)
 
 
 def dq_release(period):

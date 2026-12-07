@@ -76,13 +76,16 @@ SH_BENCH_NOTES = "Benchmark_Notes"
 
 # --- Version identifiers (governance): each changes independently and is recorded in Generation_Info and the dashboard
 # payload. A new identifier is NEVER registered as verified automatically (webapp/intel_adapter.VERIFIED_VERSIONS).
-FINANCIAL_METHODOLOGY = ("fm-1.1 (PerformanceSummary K:W definitions of stage1-1.5; 1.1: average loan age over active "
+FINANCIAL_METHODOLOGY = ("fm-1.2 (PerformanceSummary K:W definitions of stage1-1.5; 1.1: average loan age over active "
                          "loans with a valid age only, n/a when none (F2); placement of records dated after the "
-                         "reporting date in Date exceptions rows and columns (F4))")
-VALIDATION_METHODOLOGY = ("val-2.1 (every check reported PASS or FAIL, errors and missing values are FAIL (F3); "
+                         "reporting date in Date exceptions rows and columns (F4); 1.2: LIQUID (%) on every vintage row "
+                         "uses the template's own LIQUID definition - its 1991-1999 rows held the % Cum. Loss formula or "
+                         "divided by the loan count (P-03, correction approved 2026-12-02))")
+VALIDATION_METHODOLOGY = ("val-2.2 (every check reported PASS or FAIL, errors and missing values are FAIL (F3); "
                           "reconciliation of year rows / columns plus Date exceptions to complete totals (F5); 2.1: "
                           "analysis-horizon checks for a date-filtered horizon - approval window, population and vintage "
-                          "coverage reconciliation (Step 6))")
+                          "coverage reconciliation (Step 6); 2.2: % Cum. Loss and LIQUID (%) checked on every vintage "
+                          "row and the Date exceptions row)")
 WORKBOOK_LAYOUT = ("layout-4 (Data_Quality_Exceptions sheet; Date exceptions rows and columns in PerformanceSummary, "
                    "Threshold_Analysis and the supporting year grids; Validation reconciliation section; 4: "
                    "Analysis_Horizon sheet, added last, for a date-filtered analysis horizon only)")

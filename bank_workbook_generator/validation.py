@@ -114,10 +114,11 @@ def build_checks(rows, as_of, ps_info, status_map):
     late = [x for x in rows if fd(x) > as_of]
     for year, r in ps_info["year_rows"].items():
         g = Group([x for x in valid if fd(x).year == year], status_map, as_of)
-        _row_checks(add, f"Vintage {year}", r, g, "FirstDisbursementDate (year), on or before the AsOfDate", short=True)
+        _row_checks(add, f"Vintage {year}", r, g, "FirstDisbursementDate (year), on or before the AsOfDate", short=True,
+                    vintage=True)
     if "date_exception_row" in ps_info:
         _row_checks(add, "Date exceptions row (disbursed after the AsOfDate)", ps_info["date_exception_row"],
-                    Group(late, status_map, as_of), "FirstDisbursementDate after the AsOfDate", short=True)
+                    Group(late, status_map, as_of), "FirstDisbursementDate after the AsOfDate", short=True, vintage=True)
     r = ps_info["vintage_total_row"]
     g = Group([x for x in valid if 2019 <= fd(x).year <= 2026], status_map, as_of)
     _row_checks(add, "Vintage 2019-2026 totals (template's fixed window)", r, g, "FirstDisbursementDate (year)", short=True)
@@ -234,7 +235,7 @@ def reconciliation_checks(add, rows, as_of, ps_info, allg, status_map):
         f"=SUM({q}!{cols[0]}4:{cols[0]}{last})", "FirstDisbursementDate, AsOfDate", gross(late), USD)
 
 
-def _row_checks(add, sec, r, g, fields, short=False):
+def _row_checks(add, sec, r, g, fields, short=False, vintage=False):
     ref = lambda c: f"{PS}!{c}{r}"
     add(sec, "# of Loans Orig.", ref("K"), f"{fields}, LoanStatus", g.K, INT)
     add(sec, "Est. # of Loans Outstanding", ref("L"), f"{fields}, LoanStatus = EXEMPT", g.L, INT)
@@ -243,6 +244,9 @@ def _row_checks(add, sec, r, g, fields, short=False):
     add(sec, "# of Loans Defaulted", ref("R"), f"{fields}, LoanStatus = CHGOFF", g.R, INT)
     if not short and g.M:       # the template divides by Orig. Bal. without a guard
         add(sec, "% Cum. Loss", ref("U"), f"{fields}, GrossChargeOffAmount", g.co_amt / g.M, PCT)
+    if vintage and g.M:         # P-03: vintage rows (IFERROR-guarded) - % Cum. Loss and LIQUID (%) both checked
+        add(sec, "% Cum. Loss", ref("U"), f"{fields}, GrossChargeOffAmount", g.co_amt / g.M, PCT)
+        add(sec, "LIQUID (%)", ref("V"), f"{fields}, LoanStatus = LIQUID", g.raw("LIQUID") / g.M, PCT)
 
 
 def benchmark_checks(ps_info, tabs, totals):

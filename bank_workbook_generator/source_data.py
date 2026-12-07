@@ -59,6 +59,9 @@ def norm_id(text):
     return str(int(t)) if t.isdigit() else t
 
 
+EXCLUSION_FIELD = "_exclusion_reason"     # key added to the lender's excluded records (never a FOIA column)
+
+
 def exclusion_reason(status, disbursement):
     """Client-confirmed population rule. Returns None when the loan is eligible."""
     s = status.strip()
@@ -221,11 +224,14 @@ def sha256(path, chunk=1 << 22):
     return h.hexdigest()
 
 
-def extract_bank(bank_name, bank_state, folder, cert=None, location_ids=None):
-    """Return the selected bank's eligible rows (as dicts keyed by field name) and exclusion counts.
+def extract_bank(bank_name, bank_state, folder, cert=None, location_ids=None, *, with_excluded=False):
+    """Return the selected bank's eligible rows (as dicts keyed by field name) and exclusion counts; with with_excluded,
+    also the excluded records themselves under "excluded_rows" (the dashboard's eligibility reconciliation and audit
+    downloads only - the workbook job does not ask for them, so its memory is unchanged; the eligibility rule and the
+    eligible rows are unchanged either way).
     Selection is an exact match on BankName and BankState as stored in the source, restricted to the resolved
     lender's FDIC certificate and LocationIDs (see resolve_lender), so other lenders sharing the name are excluded."""
-    eligible, excluded = [], defaultdict(int)
+    eligible, excluded, excluded_rows = [], defaultdict(int), []
     location_ids_seen, total, other_lenders = set(), 0, 0
     want_locs = {norm_id(x) for x in location_ids} if location_ids else None
     for path in source_files(folder):
@@ -246,10 +252,13 @@ def extract_bank(bank_name, bank_state, folder, cert=None, location_ids=None):
                 reason = exclusion_reason(row[i_st], row[i_d])
                 if reason:
                     excluded[reason] += 1
+                    if with_excluded:
+                        excluded_rows.append(dict(zip(h, row), **{EXCLUSION_FIELD: reason}))
                 else:
                     eligible.append(dict(zip(h, row)))
     return {"rows": eligible, "total_records": total, "excluded": dict(excluded),
-            "location_ids": sorted(location_ids_seen), "other_lender_records": other_lenders}
+            "location_ids": sorted(location_ids_seen), "other_lender_records": other_lenders,
+            **({"excluded_rows": excluded_rows} if with_excluded else {})}
 
 
 # ---------------------------------------------------------------- bank-specific lists

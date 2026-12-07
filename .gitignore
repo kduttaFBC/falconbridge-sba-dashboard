@@ -22,6 +22,9 @@
 !/acceptance/data_quality/*.py
 !/acceptance/data_quality/README.md
 !/acceptance/data_quality/OUTSTANDING_ITEMS.md
+!/acceptance/audit/
+/acceptance/audit/*
+!/acceptance/audit/*.py
 # intelligence layer: application source code only (*.py). Evidence packs, exports, claims, transcripts and any other
 # generated or confidential file under intelligence/ stay excluded.
 !/intelligence/

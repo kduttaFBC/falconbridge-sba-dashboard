@@ -96,3 +96,18 @@ def refusal(r, bank):
             f"for one workbook now ({r['limit_mib']:,} MiB in total). It was not started, to protect the service for "
             f"every user. Choose a shorter analysis horizon, or ask FalconBridge for this workbook to be produced "
             f"offline. The dashboard, saved analyses and Compare Lenders are not affected.")
+
+
+# Excel audit downloads (webapp/audit_export.py) are built in the web process, one at a time, streamed to a temporary
+# file. Measured (2026-12-02, acceptance/audit/run_audit_matrix.py): Python peak under 5 MiB for every section and
+# lender tested; the dominant memory is the lender's rows, already held by the dashboard cache. The estimate below is
+# deliberately conservative (base + per record) and refuses only when the web process is already near the limit.
+AUDIT_BASE_MIB = 60.0
+AUDIT_PER_RECORD_MIB = 0.004
+
+
+def audit_check(records):
+    lim = limit_mib()
+    est, web = AUDIT_BASE_MIB + AUDIT_PER_RECORD_MIB * records, web_rss_mib()
+    return {"ok": lim <= 0 or web + est <= lim - reserve_mib(), "records": records, "estimate_mib": round(est),
+            "web_mib": round(web), "limit_mib": lim}

@@ -194,6 +194,6 @@ def test_future_reporting_year_is_a_governed_stop(tmp_path):
 
 def test_version_identifiers_are_separate_and_not_auto_verified():
     from webapp import intel_adapter as IA
-    assert C.FINANCIAL_METHODOLOGY.startswith("fm-1.1") and C.VALIDATION_METHODOLOGY.startswith("val-2.1")
+    assert C.FINANCIAL_METHODOLOGY.startswith("fm-1.2") and C.VALIDATION_METHODOLOGY.startswith("val-2.2")
     assert C.WORKBOOK_LAYOUT.startswith("layout-4") and GB.DQ.DQ_VERSION.startswith("dq-1.1")
     assert GB.GENERATOR_VERSION.startswith("stage1-1.8") and "stage1-1.8" not in IA.VERIFIED_VERSIONS
