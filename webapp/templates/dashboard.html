@@ -709,11 +709,12 @@
     const rowOf = (v, vals, cum, extra, pifRow) => ({cells: [esc(yl(v.year)) + (v.loans < 10 ? ' <span class="tag-s">small sample</span>' : "") +
         (pifRow && early(v) ? ` <span class="tag-s">timing before ${SP.pif_dates_from} not reliable</span>` : ""), int(v.loans), v.orig_mm.toFixed(3)]
       .concat(extra).concat([pct(cum)]).concat(vals.slice(off).map(cell))});
+    const VD = [...V].sort((a, b) => b.year - a.year);  // display order only: most recent vintage first
     document.getElementById("t-sp-pif").innerHTML = table(head("Cumulative PIF (%)", []),
-      V.map((v) => rowOf(v, spUnit === "pct" ? v.pif_pct : v.pif_mm, v.pif_cum, [], true)), "sp");
+      VD.map((v) => rowOf(v, spUnit === "pct" ? v.pif_pct : v.pif_mm, v.pif_cum, [], true)), "sp");
     document.getElementById("t-sp-co").innerHTML = table(head("Cumulative Charge-off (%)", ["Charge-offs ($mm)"]),
-      V.map((v) => rowOf(v, spUnit === "pct" ? v.co_pct : v.co_mm, v.co_cum, [v.co_total_mm.toFixed(3) + (gap[v.year] ? " ‡" : "")])), "sp");
-    document.getElementById("sp-t-note").textContent = `Calendar-year layout of the workbook sheet: rows = vintage (year of first disbursement), columns = year paid in full or charged off. ` +
+      VD.map((v) => rowOf(v, spUnit === "pct" ? v.co_pct : v.co_mm, v.co_cum, [v.co_total_mm.toFixed(3) + (gap[v.year] ? " ‡" : "")])), "sp");
+    document.getElementById("sp-t-note").textContent = `Calendar-year layout of the workbook sheet: rows = vintage (year of first disbursement), most recent first, columns = year paid in full or charged off. ` +
       `Vintages with no loans and the empty columns before ${first} are omitted. "–" = zero in the workbook. Charge-off % cells before the vintage year are blank, as in the workbook.` +
       Object.entries(gap).map(([y, c]) => ` ‡ ${yl(+y)} Charge-offs ($mm): calculated by the same annual sum as every other row (SUM of the year columns); the corresponding cell (${c}) has no formula in FalconBridge's original workbook.`).join("") + pyNote();
   }
