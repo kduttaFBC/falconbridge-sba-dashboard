@@ -87,8 +87,93 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 |---|---|
 | Release commit | The head of `prepayment-analytics` after this entry. Contents over origin/main `820a31f`: ae685a3, b6be16d (eligibility audit, approved 2026-12-02), ed3234d (prepayment Phase 1), plus the acceptance harness and this plan. |
 | Not in the release | The 15 uncommitted eligibility files (refusal wording, version-notice canonicalisation, workbook label disclosures C-3/C-4/C-5); CRE/Non-CRE bank split (D-06); U-1 to U-7; D-01 to D-13 |
-| Production version | **Not verified.** Render auto-deploy is off and the production hostname is not recorded. Confirm in Render (service → Events) before deploying. |
-| Authorization | Push and deployment await the owner's authorization |
+| Production version | **Deployed 2026-12-07 ~17:38 UTC: `78e5a88`** on falconbridge-foia (https://falconbridge-foia.onrender.com). Rollback target `820a31f` (fallback `12cc7ef`). Pre-release backup `/var/data/app_data_backup_20261207_prerelease.tgz` (SHA-256 f663d111…6b915); disk snapshot 2026-12-06 16:27. |
+| Post-deployment checklist | Items 1–10 and 12 PASS. Item 11: external probes at 22:35 UTC (about 5 h after deploy) healthy (`/healthz` 200 in 0.15–0.20 s; UBB dashboard 200 in 0.67 s); Render memory/restart evidence still to be attached. Item 13: this entry. |
+
+## 8. Delivery D-2026-12-08: client requirements received 2026-12-07
+
+Base for all work: production `78e5a88`. Each stream works on its own branch and worktree. Nothing is pushed or deployed without the owner's authorization. Financial methodology changes only with client approval (rule §1).
+
+### 8.1 Requirements register
+
+| ID | Priority / area | Requirement | Type | Status |
+|---|---|---|---|---|
+| R-1 | P1 Static pool, Workbook tables | Prepayment table (PIF by vintage × PIF year): newest vintage first | Presentation | **Done on `workbook-tables-descending`, validated** (§8.4) |
+| R-2 | P1 Static pool, Workbook tables | Loss table (gross charge-offs by vintage × charge-off year): newest vintage first | Presentation | **Done, validated** |
+| R-3 | P2 Compare Lenders | Cumulative prepayment by loan age | New analysis (reuses static-pool curves) | Needs Q-2 |
+| R-4 | P2 Compare Lenders | Cumulative loss by loan age | New analysis (reuses static-pool curves) | Needs Q-2 |
+| R-5 | P3 Industry analysis | Exclude missing and N/A NAICS from industry analysis; overall portfolio totals preserved | Display scope | Needs Q-1 |
+| R-6 | P4 Benchmark | SBA prepayment | Partly exists (annual rates, cumulative by vintage, industry-matched) | Needs Q-3 |
+| R-7 | P4 Benchmark | SBA triangle tables | New: release-wide vintage × year grid | Needs Q-3 |
+| R-8 | P4 Benchmark | SBA loan age analysis | New, derived from R-7 grid | Needs Q-2, Q-3 |
+| R-9 | P4 Benchmark | SBA liquidation | Annual rate exists; by vintage/age new | Needs Q-4 |
+| R-10 | P4 Benchmark | SBA charge-off analysis | Triangle + severity, from R-7 grid | Needs Q-4 |
+| R-11 | Executive Portfolio | Remove PURCH(NOT C/O) (%) from the displayed report; calculation unchanged | Presentation | Ready; scope Q-6 |
+| R-12 | Lending Activity | Investigate "Gross vs prior" | Investigation | **Answered** (§8.3) |
+| R-13 | Lending Activity | Rename "Now in default status" → "# of Loans Defaulted" | Label | **Population verified** (§8.3); scope Q-7 |
+| R-14 | Lending Activity | Rename chart → "Cumulative Default % across Origination Vintages" | Label | Ready; confirm chart Q-8 |
+| R-15 | Prepayments & liquidations | Investigate "SBA paid-in-full rate" | Investigation | **Answered** (§8.3) |
+| (R-16) | Benchmark | CRE / Non-CRE bank split (D-06) | Extension | Not in the 2026-12-07 list; Q-5 |
+
+### 8.2 Streams, ownership and estimates
+
+| Stream | Scope | Files owned | Reuses | Estimate | Earliest completion |
+|---|---|---|---|---|---|
+| **A: Presentation and NAICS** | R-1, R-2 (done), R-11, R-13, R-14, R-5 | `dashboard.html` (Executive, Static pool, Industries sections), `static/activity.js`, `_activity.html`, `lending_activity.py` (display flag only), `insights.py` industry lists | Existing payload values; N/A already isolated as "Not classified" | Labels/removal 2 h; NAICS 0.5 day after Q-1 | **Dec 8 midday** (NAICS by Dec 8 EOD if Q-1 answered by Dec 8 morning) |
+| **B: Lender comparisons by loan age** | R-3, R-4 | `compare.py`, compare template, new `loan_age.py` (pure functions over the static-pool vintage curves) | `static_pool.py` vintage curves `curve_pif`, `curve_co` (validated vs workbook col F) | 1–1.5 days after Q-2 | Dec 9 |
+| **C: SBA benchmark enhancements** | R-6 to R-10 (R-16 if approved) | new `benchmark_static_pool.py` (streaming release grid, cached like `prepayment_grid_*`), `prepayment.py` (read-only reuse of `_add`), `dashboard.html` Benchmark section, audit section | Prepayment engine `_add`, F4 date rule, release-grid cache and signature, Ricky benchmark workbook validator | 2–3 days after Q-3/Q-4 (+2.5–3 days for R-16) | Dec 10–11 |
+
+**Dependencies.** A has none beyond Q-1/Q-6–Q-8. B and C share the definition of "cumulative by loan age" (Q-2): B builds `loan_age.py` first and C reuses it on the SBA grid. A and C both touch `dashboard.html`: merge order A → B → C, each rebased on the previous. C needs a memory test (new release grid) before release.
+
+**Recommended Dec 8 delivery:** Stream A (R-1, R-2, R-11, R-13, R-14; R-5 if Q-1 is answered), plus the written answers R-12 and R-15. B and C follow as separate releases once their rules are confirmed; they are not achievable with validation by Dec 8.
+
+### 8.3 Investigation answers (read-only, verified on production code `78e5a88`)
+
+**R-12 "Gross vs prior"** (Lending Activity table, `lending_activity.py` `_series` / `_change`):
+- Annual view: (Gross(Y) − Gross(Y−1)) ÷ Gross(Y−1). Quarterly view: vs the preceding quarter.
+- Gross(period) = SUM GrossApproval of the lender's eligible loans (LoanStatus present and not CANCLD, FirstDisbursementDate present) whose FirstDisbursementDate falls in the period. Original approval amounts, not balances.
+- Shown "–" for the first period, when the prior period is 0, and for the partial current year.
+- The "Last four quarters" KPI uses the same formula on the last four quarters vs the four before.
+- Purpose: origination volume growth (momentum); it says nothing about credit performance.
+
+**R-13 "Now in default status" → "# of Loans Defaulted":** the count is loans in status group CHGOFF (LoanStatus CHGOFF or CLSLN, template Lookup table), the same population as the Executive "# of Loans Defaulted" and the numerator of % Cum. Defaulted. Verified equal: United Business Bank 187 = 187, Bank of Hope 12,753 = 12,753 (Sept 2026 release); annual rows sum to the total. The label is supported. It counts loans by status, not by charge-off date; PURCH(NOT C/O) loans are not included, as in the workbook.
+
+**R-15 "SBA paid-in-full rate"** (Prepayments & liquidations, `prepayment.py`):
+- Rate(Y) = PIForig(Y) ÷ Opening(Y), not annualized (partial year labelled with months).
+- Numerator PIForig(Y): SUM GrossApproval of benchmark loans with YEAR(PaidInFullDate) = Y, any status, disbursed and paid off on or before the AsOfDate.
+- Denominator Opening(Y): estimated opening balance = prior year-end of the roll-forward Balance_end(Y) = Balance_end(Y−1) + Orig(Y) − COorig(Y) − PIForig(Y), on original amounts.
+- Population: every eligible SBA 7(a) loan in the release (all lenders, the bank's own loans included) whose NaicsDescription is one of the lender's industries (N/A included when the lender has N/A loans) (C-8). Example: UBB 2025 = 11.770% vs bank 14.637%.
+- Distinction from "prepayment rate": the FOIA data have no prepayment flag, so paid in full includes payoffs at or after maturity (client rule C-1); this is the client-confirmed annual prepayment measure, on original amounts with no amortization, so it is not a CPR. It also differs from cumulative prepayment by vintage (denominator = the vintage's original amount) and from the status-based "Paid in full by vintage" chart (LoanStatus P I F).
+- Caveat: PIF dates before 2006 are unreliable (C-9 / PIF_DATES_RELIABLE_FROM).
+
+### 8.4 Validation and regression (independent of the implementer)
+
+| Gate | Applies to | Acceptance |
+|---|---|---|
+| V-1 Production baseline DOM diff (headless Chrome, `scratchpad/p1/grab.mjs` + `cmp.py`) | A (every presentation change) | Every displayed value equals production `78e5a88`; only the intended order/labels differ |
+| V-2 Payload diff vs production | A, B | Existing payload keys byte-identical; only new keys added |
+| V-3 Full suite | All | 0 failed (baseline 557 passed, 5 skipped) |
+| V-4 Workbook diff (generated Excel, every cell) | All | Identical to `78e5a88` unless a change to the workbook is approved |
+| V-5 Audit download recalculation (LibreOffice) | B, C, R-5 | 0 FAIL; no borrower fields |
+| V-6 Independent oracle | B: hand-computed vintages + static-pool col F; C: Ricky's benchmark workbook (16,230 cells), FinWise oracle | 0 unexplained differences |
+| V-7 Memory: 15-min concurrent load, 2 GB guard | C (new grid), B | Peak ≤ release baseline 1,592 MiB + 50 MiB; no restart |
+| V-8 Saved analyses | All | Historical saved figures unchanged |
+
+R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender views (UBB full and 10-year, Bank of Hope, US Metro, FinWise, Shoreham), both tables, % and $mm, 21,842 table cells in all: every cell equal to production in reverse order; header, row count and columns unchanged; rows strictly descending; note text differs only by "most recent first". The generated Excel ChargeOffsByVintage sheet is unchanged (FalconBridge's template order).
+
+### 8.5 Business rules needing client confirmation
+
+| Q | Question | Blocks | Recommended default |
+|---|---|---|---|
+| Q-1 | NAICS exclusion: which views (Industries tab, Lending Activity industry tables, top-five, concentration, prepayment industry table)? Should the prepayment **benchmark** industry match also drop N/A (currently included, C-8)? Are shares computed over classified loans only, with an "excluded: N/A" reconciling line? | R-5 | Display views only; benchmark unchanged; shares over classified loans; reconciling line so totals are preserved |
+| Q-2 | Cumulative by loan age: pool vintages weighted by original amount, using only vintages observed through each age? Include the partial current year? Minimum loans per age point? | R-3, R-4, R-8 | Weighted, observed vintages only, partial year excluded, ≥ 10 loans flagged |
+| Q-3 | Benchmark triangles population: industry-matched (C-8) or all SBA? $ and %? 1991–2026? | R-6 to R-10 | Industry-matched, % and $mm, as the bank tables |
+| Q-4 | "Liquidation" and "Charge-off analysis": which measures beyond the existing annual rates (by vintage, by age, severity by vintage)? | R-9, R-10 | Liquidation and gross charge-off by vintage × year and by age; severity by vintage |
+| Q-5 | Is CRE/Non-CRE (D-06) in this delivery? 10-year rule kept (U-4)? | R-16 | Not in Dec 8; 10-year rule |
+| Q-6 | PURCH(NOT C/O) removal: Executive only, or also the Benchmark scorecard and Compare Lenders? | R-11 | Executive only, as written |
+| Q-7 | Apply "# of Loans Defaulted" also to the KPI "Loans now in default status" and the Geography column "In default status"? | R-13 | Yes, for consistency |
+| Q-8 | The chart to rename is Lending Activity "Defaulted loans by origination year" (% Cum. Defaulted by origination year)? | R-14 | Yes |
+| Q-9 | Newest-first order on the dashboard only; the generated Excel keeps FalconBridge's oldest-first rows? | R-1, R-2 | Yes |
 
 ## 7. Change log
 
@@ -97,3 +182,4 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 | 2026-12-06 | Plan established. Branch `prepayment-analytics` created from 820a31f + b6be16d. |
 | 2026-12-06 | M1–M5 delivered: engine, release grid, independent reconciliation, dashboard section, audit download. U-7 recorded. |
 | 2026-12-07 | M6 regression and memory validation; release R-2026-12-07 prepared (not pushed). Load harness covers the prepayment download and United Business Bank. |
+| 2026-12-07 | R-2026-12-07 deployed (`78e5a88`). Delivery plan D-2026-12-08 added (§8); R-1/R-2 implemented on `workbook-tables-descending` (not pushed). |
