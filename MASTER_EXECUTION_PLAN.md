@@ -71,19 +71,29 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 
 | Milestone | Scope | Acceptance criteria | Status |
 |---|---|---|---|
-| M0 | Branch, backup of uncommitted eligibility work, baseline full test suite, this document | Branch created; backup checksummed; baseline suite recorded | done |
+| M0 | Branch, backup of uncommitted eligibility work, baseline full test suite, this document | Branch created; backup checksummed; baseline suite recorded | done: baseline 492 passed, 1 failure (missing local link to validated outputs; fixed). |
 | M1 | Calculation engine `webapp/prepayment.py` (pure functions: grid, add, rates, cumulative, panel) | Unit tests on hand-computed loans: roll-forward, same-year events, F4 exceptions, partial year, empty years. Engine equals FalconBridge's FinWise ChgOffs and CumPrepayments values except the documented template defects, which equal their corrected values. | done: `tests/test_prepayment.py`, 9 tests. FinWise oracle passes (more than 40,000 cells), with the D-1 cells equal to their corrected values. |
 | M2 | Release-wide industry grid: one streaming pass, cached per release, no loan-level copy | Grid file ≤ 5 MB per release; peak memory ≤ 80 MiB above baseline; Orig_v2 cache bytes unchanged | done: 2.9 MB per release, 9 s pass, peak memory +21 to +24 MiB; Orig_v2 cache untouched |
 | M3 | Independent validation | (a) Engine with no industry filter vs Ricky's benchmark workbook (June 2026 release): every difference classified as a workbook formula defect, an import defect or a methodology difference, with 0 unexplained. (b) United Business Bank: lender engine vs its generated workbook's hidden ChgOffs and CumPrepayments, recalculated independently in LibreOffice. (c) UBB's industry-matched benchmark vs Ricky's industry rows. | done: (a) 16,230 cells, 0 unexplained (`acceptance/prepayment/validate_benchmark_workbook.py`); (b) UBB 126,067 + 1,179 cells, 0 differences (`validate_lender_workbook.py`); (c) UBB's 120 industry rows in the workbook: every difference is M or M+F-13 |
 | M4 | Dashboard panel (Analysis tab): annual rates by year, lender vs industry-matched benchmark, counts, cumulative prepayment by vintage, caveats | Values equal the engine; partial year labelled, not annualized; existing tabs unchanged | done: Portfolio Analysis > Prepayments & liquidations. Rendered in headless Chrome with no script errors; legacy saved analyses show the section as unavailable. |
 | M5 | Excel audit download section "Prepayments and liquidations" | LibreOffice recalculation 0 FAIL; no borrower fields; logged; memory guard | done: audit section 'prepayment' (bank figures from Loans, opening balance in closed form; benchmark from Benchmark_grid). Two event-year columns are added to this section's Loans sheet only. UBB: 830/830 PASS (Full history) and 145/145 (10-year horizon) after LibreOffice recalculation. |
-| M6 | Regression and release evidence | Full suite passes; generated workbooks and existing audit downloads unchanged; memory test | |
+| M6 | Regression and release evidence | Full suite passes; generated workbooks and existing audit downloads unchanged; memory test | done: full suite 557 passed, 5 skipped, 0 failed. Generated workbook vs origin/main 820a31f, every cell compared: only the approved P-03 cells, version labels and added Validation checks differ; the prepayment commit changes no workbook output. 15-minute concurrent load, 2 GB guard: peak web 1,592 MiB (origin/main 1,591 MiB, same load); no restart; refusals were by the memory guard as designed. |
 
 **Later phases (blocked by decisions):** pooled rates and Compare Lenders rows (U-1); $350,000 and term overlays (U-3, U-4, D-06); payoff inference (U-2); D-06 CRE across the headline and Compare.
 
-## 6. Change log
+## 6. Release R-2026-12-07: prepayment and liquidation analytics
+
+| Item | State |
+|---|---|
+| Release commit | The head of `prepayment-analytics` after this entry. Contents over origin/main `820a31f`: ae685a3, b6be16d (eligibility audit, approved 2026-12-02), ed3234d (prepayment Phase 1), plus the acceptance harness and this plan. |
+| Not in the release | The 15 uncommitted eligibility files (refusal wording, version-notice canonicalisation, workbook label disclosures C-3/C-4/C-5); CRE/Non-CRE bank split (D-06); U-1 to U-7; D-01 to D-13 |
+| Production version | **Not verified.** Render auto-deploy is off and the production hostname is not recorded. Confirm in Render (service → Events) before deploying. |
+| Authorization | Push and deployment await the owner's authorization |
+
+## 7. Change log
 
 | Date | Change |
 |---|---|
 | 2026-12-06 | Plan established. Branch `prepayment-analytics` created from 820a31f + b6be16d. |
 | 2026-12-06 | M1–M5 delivered: engine, release grid, independent reconciliation, dashboard section, audit download. U-7 recorded. |
+| 2026-12-07 | M6 regression and memory validation; release R-2026-12-07 prepared (not pushed). Load harness covers the prepayment download and United Business Bank. |

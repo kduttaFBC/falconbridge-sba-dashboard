@@ -50,8 +50,9 @@ LARGE = [("Wells Fargo Bank National Association", "SD", "3511"),
          ("JPMorgan Chase Bank, National Association", "OH", "628"),
          ("Bank of Hope", "CA", "26610")]
 AUDITED = [("Bank of Hope", "CA", "26610"), ("Glacier Bank", "MT", "30788")]
-SMALL = [("Shoreham Bank", "RI", "27417"), ("US Metro Bank", "CA", "58310"), ("FinWise Bank", "UT", "35323")]
-SECTIONS = ["eligibility", "headline", "vintages", "industries", "status", "benchmark", "activity"]
+SMALL = [("Shoreham Bank", "RI", "27417"), ("US Metro Bank", "CA", "58310"), ("FinWise Bank", "UT", "35323"),
+         ("United Business Bank", "CA", "57716")]
+SECTIONS = ["eligibility", "headline", "vintages", "industries", "status", "benchmark", "activity", "prepayment"]
 EXPECTED = {503: "memory", 429: "Another audit download", 409: "Not generated"}   # designed refusals
 
 
@@ -118,6 +119,7 @@ def analyst_small(c, stop):
         for b in SMALL:
             c.get("dashboard_small", "/dashboard", q(b))
             c.get("audit_small", "/dashboard/audit.xlsx", {**q(b), "section": "headline"})
+            c.get("audit_small", "/dashboard/audit.xlsx", {**q(b), "section": "prepayment"})
             if stop.is_set():
                 return
 
