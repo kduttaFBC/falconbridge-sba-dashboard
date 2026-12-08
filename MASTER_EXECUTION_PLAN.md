@@ -88,7 +88,7 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 | Release commit | The head of `prepayment-analytics` after this entry. Contents over origin/main `820a31f`: ae685a3, b6be16d (eligibility audit, approved 2026-12-02), ed3234d (prepayment Phase 1), plus the acceptance harness and this plan. |
 | Not in the release | The 15 uncommitted eligibility files (refusal wording, version-notice canonicalisation, workbook label disclosures C-3/C-4/C-5); CRE/Non-CRE bank split (D-06); U-1 to U-7; D-01 to D-13 |
 | Production version | **Deployed 2026-12-07 ~17:38 UTC: `78e5a88`** on falconbridge-foia (https://falconbridge-foia.onrender.com). Rollback target `820a31f` (fallback `12cc7ef`). Pre-release backup `/var/data/app_data_backup_20261207_prerelease.tgz` (SHA-256 f663d111…6b915); disk snapshot 2026-12-06 16:27. |
-| Post-deployment checklist | Items 1–10 and 12 PASS. Item 11: memory diagnostics accepted by the owner 2026-12-08 (below); closes when Render Logs and Events show no exceptions, HTTP 5xx or restarts since 17:36 UTC. Item 13: this entry, closed with item 11. |
+| Post-deployment checklist | **All 13 items closed 2026-12-08.** Items 1–10 and 12 PASS. Item 11 PASS under the revised criteria (§6.1): M-1 to M-6 measured; M-7: Render Application logs (last 2 days) contain only the deploy/startup lines (manifest verified, service live 17:36:40 UTC), no Traceback, ERROR or Killed; Render Events show no event after 'Deploy live for 78e5a88'; request-log excerpts show 200/304, 404 favicon and two 499 client cancellations, no 5xx. Item 13: this record. |
 
 ### 6.1 Memory acceptance criteria (revised 2026-12-08)
 
@@ -106,7 +106,7 @@ The Render container figure (`memory.current`, `memory.peak`, and the Render Met
 
 `memory.events max` counts the kernel reclaiming cache at the limit; it is expected and is not a trigger when M-3 and M-4 pass.
 
-Measured for R-2026-12-07 on 2026-12-08 ~00:27 UTC (6 h 50 min after deploy): working memory 503 MiB (`anon` 501, `shmem` 0, unreclaimable kernel 2); file cache 1,496 MiB (1,494 inactive); `memory.current` 2,018 MiB; pressure all averages 0.00 (70 ms total stall); `oom_kill` 0; one web process since 17:36:29 UTC; no refusals since the deploy (the 4 in the log are Wells Fargo generation refusals of 2026-12-01, by design). M-1 to M-6 PASS; M-7 pending.
+Measured for R-2026-12-07 on 2026-12-08 ~00:27 UTC (6 h 50 min after deploy): working memory 503 MiB (`anon` 501, `shmem` 0, unreclaimable kernel 2); file cache 1,496 MiB (1,494 inactive); `memory.current` 2,018 MiB; pressure all averages 0.00 (70 ms total stall); `oom_kill` 0; one web process since 17:36:29 UTC; no refusals since the deploy (the 4 in the log are Wells Fargo generation refusals of 2026-12-01, by design). M-1 to M-7 PASS.
 
 ## 8. Delivery D-2026-12-08: client requirements received 2026-12-07
 
@@ -203,3 +203,4 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 | 2026-12-07 | R-2026-12-07 deployed (`78e5a88`). Delivery plan D-2026-12-08 added (§8); R-1/R-2 implemented on `workbook-tables-descending` (not pushed). |
 | 2026-12-08 | Memory acceptance criteria revised (§6.1): working memory, file cache, pressure, OOM, restarts. Owner accepted the R-2026-12-07 memory diagnostics. |
 | 2026-12-08 | Streams B and C dashboard integration started on their branches behind `FBX_ENABLE_PENDING_METHODOLOGY` (off by default; provisional figures not stored in saved analyses or audit downloads). Stream D (bank CRE / Non-CRE, 120 or 180 months) authorized and started. |
+| 2026-12-08 | R-2026-12-07 checklist closed (items 11 and 13). `fe09d16` (Workbook tables newest first) pushed to main for deployment; rollback target `78e5a88`. |
