@@ -442,6 +442,18 @@ def benchmark_static_pool(period, sector_labels, horz):
         return {"provisional": True, "label": BA.LABEL, "error": f"{type(e).__name__}: {e}"}
 
 
+def prepayment_industry_year(period, sel, horz, year, as_of=None):
+    """The Prepayments By-industry table for one selected year, on request: the same analysis rows (horizon applied)
+    and the same benchmark rule as prepayment() above (industry-matched SBA benchmark for Full history only), through
+    the same prepayment.py calculations. as_of: a saved analysis's frozen AsOfDate; None = the release's."""
+    ext, lists_all = bank_data(period, sel)
+    as_of = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
+    horz = horz or horizon(period)
+    rows = HZ.select_disclosed(ext["rows"], horz)[0] if horz.get("filter") else ext["rows"]
+    release = None if horz.get("filter") else PP.release_grid(GB.periods()[period], progress=lambda *_: None)
+    return PP.industry_year(rows, as_of, year, release)
+
+
 def horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of, n_industries):
     """Step 5 disclosures of the analysis horizon, from the generator's horizon_report module (Step 6), so the
     workbook's Analysis_Horizon sheet and the dashboard share one implementation."""
