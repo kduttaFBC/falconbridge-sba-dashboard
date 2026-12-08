@@ -186,7 +186,7 @@ def test_flag_on_dashboard_payload_equals_pooled_curves(flag, monkeypatch):
     sup = [a["age"] for a in expect["ages"] if a["n_vintages"] < 5]
     assert sup and la["suppressed_ages"] == sup                          # suppressed: still in the payload
     assert la["suppression_text"] == LA.suppression_text(sup, 5) and 'id="la-suppressed"' in r.text
-    assert {k: v for k, v in pay.items() if k != "loan_age"} == json.loads(json.dumps(cached, default=str))
+    assert {k: v for k, v in pay.items() if k not in ("loan_age", "implied_cpr")} == json.loads(json.dumps(cached, default=str))
     assert "loan_age" not in AN.compute(P, GB.resolve(P, "US Metro Bank", "CA"), 350000, AN.horizon(P), provisional=False)
 
 

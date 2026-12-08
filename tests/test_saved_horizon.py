@@ -176,9 +176,11 @@ def test_version_change_is_shown_and_figures_are_not_recalculated(monkeypatch):
     assert r.status_code == 200 and 'id="version-note"' in r.text and "generator stage1-1.8 (current stage1-9.9)" in r.text
     shown = json.loads(re.search(r'<script id="payload" type="application/json">(.*?)</script>', r.text, re.S).group(1)
                        .replace("<\\/", "</"))
-    # the page carries the frozen figures, unchanged; plus (approved methodology) the loan-age block derived from the
-    # frozen static pool, display only
-    assert {k: v for k, v in shown.items() if k != "loan_age"} == stored and "loan_age" not in stored
+    # the page carries the frozen figures, unchanged; plus (approved methodology) the loan-age block and R-17 implied
+    # CPR derived from the frozen static pool, display only
+    assert "implied_cpr" in shown and "loan_age" in shown
+    assert {k: v for k, v in shown.items() if k not in ("loan_age", "implied_cpr")} == stored
+    assert "loan_age" not in stored and "implied_cpr" not in stored
     assert SV.load(aid)["payload"] == stored
 
 
