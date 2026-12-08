@@ -63,7 +63,7 @@
       ["Original unguaranteed", money(T.unguar), `${pct(T.unguar_share)} of gross &middot; not a current balance`],
       ["Last four quarters", L4 ? money(L4.gross) : "–", L4 ? `${esc(L4.from)} – ${esc(L4.to)} &middot; ${money(L4.unguar)} unguaranteed &middot; ${R.prior4 ? chg(R.gross_change) + " gross vs the prior four" : "no prior period"}` : ""],
       ["Largest origination year", peak ? String(peak.period) : "–", peak ? `${money(peak.gross)} gross &middot; ${int(peak.loans)} loans` : ""],
-      ["Loans now in default status", int(T.default_loans), `${pct(T.cum_def)} of gross (% Cum. Defaulted, ${scopeShort()})`],
+      ["# of Loans Defaulted", int(T.default_loans), `${pct(T.cum_def)} of gross (% Cum. Defaulted, ${scopeShort()})`],
     ];
     const U = A.under_350k;
     tiles.push(U ? ["Loans under $350,000", isNum(U.pct) ? U.pct.toFixed(2) + "%" : "–",
@@ -106,7 +106,7 @@
     const shown = state.period === "quarterly" ? rows.filter((m) => m.loans || m.default_loans) : rows;
     root.querySelector("#act-table").innerHTML = table(
       [state.period === "annual" ? "Year" : "Quarter", "Loans", "Gross", "SBA-guaranteed", "Original unguaranteed", "Unguaranteed %",
-       "Average loan", "Gross vs prior", "Now in default status", "% Cum. Defaulted"],
+       "Average loan", "Gross vs prior", "# of Loans Defaulted", "% Cum. Defaulted"],
       shown.slice().reverse().map((m) => ({drill: [dim, String(m.period)], cells: [esc(label(m)), int(m.loans), money(m.gross), money(m.guar),
         money(m.unguar), pct(m.unguar_share), money(m.avg), chg(m.gross_change), int(m.default_loans), pct(m.cum_def) + small(m.loans)]})), "act-click");
     bindDrill(root.querySelector("#act-table"));

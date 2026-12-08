@@ -440,8 +440,8 @@
     const ROWS = [["# of Loans Orig.", "loans", int], ["Orig. Bal. ($)", "orig", money], ["Average Balance ($)", "avg", money],
       ["Est. # of Loans Outstanding", "active", int], ["Est. Orig. Bal. of loans Outstanding ($)", "active_orig", money],
       ["Avg. Loan Age (mths)", "age", months], ["# of Loans Defaulted", "chgoff", int],
-      ["% Cum. Defaulted", "cum_def", pct, "hl"], ["% Loss Severity †", "severity", pct], ["% Cum. Loss †", "cum_loss", pct],
-      ["PURCH(NOT C/O) (%)", "purch_pct", pct]];
+      ["% Cum. Defaulted", "cum_def", pct, "hl"], ["% Loss Severity †", "severity", pct], ["% Cum. Loss †", "cum_loss", pct]];
+    // PURCH(NOT C/O) (%) is not displayed here (client request 2026-12-07); it is still calculated and shown under Benchmark Analysis
     const bankHead = pre ? `Bank<br><small>${BASE}</small>` : (BASE === FYB ? `Bank<br><small>${BASE}</small>` : `Bank<br><small>${BASE} = ${FYB}</small>`);
     const head = ["Measure", bankHead].concat(pre ? [`Bank<br><small>${FYB}</small>`] : [])
       .concat(["All SBA 7(a)<br><small>industry-matched</small>", `Standard<br><small>&gt; ${T}</small>`, `Bank vs All SBA<br><small>${FYB} basis</small>`]);
