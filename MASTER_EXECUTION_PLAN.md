@@ -126,10 +126,10 @@ Base for all work: production `78e5a88`. Each stream works on its own branch and
 | R-8 | P4 Benchmark | SBA loan age analysis | New, derived from R-7 grid | Needs Q-2, Q-3 |
 | R-9 | P4 Benchmark | SBA liquidation | Annual rate exists; by vintage/age new | Needs Q-4 |
 | R-10 | P4 Benchmark | SBA charge-off analysis | Triangle + severity, from R-7 grid | Needs Q-4 |
-| R-11 | Executive Portfolio | Remove PURCH(NOT C/O) (%) from the displayed report; calculation unchanged | Presentation | Ready; scope Q-6 |
+| R-11 | Executive Portfolio | Remove PURCH(NOT C/O) (%) from the displayed report; calculation unchanged | Presentation | Approved; `1034234` on main |
 | R-12 | Lending Activity | Investigate "Gross vs prior" | Investigation | **Answered** (§8.3) |
-| R-13 | Lending Activity | Rename "Now in default status" → "# of Loans Defaulted" | Label | **Population verified** (§8.3); scope Q-7 |
-| R-14 | Lending Activity | Rename chart → "Cumulative Default % across Origination Vintages" | Label | Ready; confirm chart Q-8 |
+| R-13 | Lending Activity | Rename "Now in default status" → "# of Loans Defaulted" | Label | Approved; `1034234` on main |
+| R-14 | Lending Activity | Rename chart → "Cumulative Default % across Origination Vintages" | Label | Approved; `1034234` on main |
 | R-15 | Prepayments & liquidations | Investigate "SBA paid-in-full rate" | Investigation | **Answered** (§8.3) |
 | R-16 | Benchmark | CRE / Non-CRE bank split (D-06) | Extension | **Authorized 2026-12-08 as Stream D**: branch `streamd-cre-split`, threshold 120 or 180 months (setting), behind `FBX_ENABLE_PENDING_METHODOLOGY` (off in production) until the client confirms (U-4, Q-5) |
 
@@ -228,3 +228,4 @@ Independent validation: the integration and gates are run by a reviewer that did
 | 2026-12-08 | R-2026-12-07 checklist closed (items 11 and 13). `fe09d16` (Workbook tables newest first) pushed to main for deployment; rollback target `78e5a88`. |
 | 2026-12-08 | Streams B/C: two pre-2005 indicators and minimum contributing vintages (5, setting) directed; consolidated integration and regression plan added (§8.6). |
 | 2026-12-08 | **`fe09d16` deployed** (Render, manual, live 2026-12-08 01:13 UTC / Dec 7 5:13 PM PT; manifest verified). Post-deployment: `/healthz` ok; deployed template confirmed; both Workbook tables on six lender views (UBB full and 10-year, Bank of Hope, US Metro, FinWise, Shoreham; % and $mm; 21,842 cells) equal the `78e5a88` production captures in reverse order, rows strictly newest first, headers unchanged: PASS. Rollback target `78e5a88`. |
+| 2026-12-08 | `1034234` (PURCH(NOT C/O) removed from Executive; "# of Loans Defaulted"; "Cumulative Default % across Origination Vintages") approved and pushed to main (fast-forward from `fe09d16`). Rollback target `fe09d16`; earlier fallback `78e5a88`. |
