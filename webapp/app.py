@@ -748,6 +748,62 @@ def dashboard_loans(request: Request, period: str, name: str, state: str, dim: s
     return _loans_json(user, period, sel, dim, value, payload.get("activity"), "dashboard", h)
 
 
+@app.get("/dashboard/prepayment/industries")
+def dashboard_prepayment_industries(request: Request, period: str, name: str, state: str, year: int, cert: str = "",
+                                    loc: list[str] = Query(default=[]), horizon: str = "", hstart: str = "",
+                                    hend: str = "", hpin: str = ""):
+    """Prepayments, By industry: one selected year on request (the page holds only the last complete year)."""
+    current_user(request)
+    valid_period(period)
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        raise HTTPException(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}")
+    try:
+        res = AN.prepayment_industry_year(period, sel, h, year)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return dict(res, source="Calculated on request from the release")
+
+
+@app.get("/analyses/{analysis_id}/prepayment/industries")
+def analysis_prepayment_industries(request: Request, analysis_id: str, year: int):
+    """The same for a saved analysis. Its saved year is returned as saved (frozen figures). Any other year is
+    calculated on request from the source release, only when that source is provably the one the analysis was saved
+    from (saved_source_problems, as for audit downloads); it is not part of the saved figures."""
+    user, a = owned_analysis(request, analysis_id)
+    pp = a["payload"].get("prepayment") or {}
+    if not pp.get("available"):
+        raise HTTPException(409, "This saved analysis holds no prepayment and liquidation figures.")
+    if year == pp.get("last_complete_year"):
+        return {"engine": pp.get("engine"), "year": year, "partial": False, "months": 12,
+                "pif_dates_caveat": year < AN.PP.PIF_DATES_RELIABLE_FROM, "benchmark": bool(pp.get("benchmark")),
+                "industries": pp.get("industries") or [], "source": "Saved figures"}
+    c = a["criteria"]
+    try:
+        sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
+                         c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
+    except GB.SelectionError:
+        raise HTTPException(409, "The saved lender identity no longer resolves in this release.")
+    horz = SV.basis_of(a)["horizon"]
+    ext, _ = AN.bank_data(c["period"], sel)
+    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz.get("filter") else ext["rows"]
+    problems, _ = saved_source_problems(a, c["period"], ext, rows)
+    if problems:
+        raise HTTPException(409, "Other years cannot be shown for this saved analysis: " + "; ".join(problems)
+                                 + ". Its saved figures are unchanged.")
+    try:
+        res = AN.prepayment_industry_year(c["period"], sel, horz, year, date.fromisoformat(a["payload"]["criteria"]["as_of"]))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return dict(res, source=f"Calculated on request from release {c['period']} (verified as the saved source); "
+                            "not part of the saved figures")
+
+
 @app.get("/analyses/{analysis_id}/loans")
 def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
     user, a = owned_analysis(request, analysis_id)

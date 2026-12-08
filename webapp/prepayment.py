@@ -351,19 +351,45 @@ def panel(rows, as_of, release=None, benchmark_note=None):
         b = bcum.get(c["vintage"])
         out["cumulative"].append(dict(c, bench_cum_pif=b["cum_pif"] if b else None,
                                       bench_orig=b["orig"] if b else None))
-    for k in industries:
-        lr = {r["year"]: r for r in rates(lg[k], as_of)["rows"]}.get(last_full)
+    out["industries"] = industry_rows(lg, as_of, last_full, release)
+    return out
+
+
+def industry_rows(lg, as_of, year, release=None):
+    """Each of the lender's industries with an opening balance in `year`: the lender's figures for that year and, when
+    release is given, the same industry's SBA figures (all eligible SBA loans in it) for the same year. The same
+    rates() roll-forward as the annual table; largest opening balance first."""
+    out = []
+    for k in sorted(lg):
+        lr = {r["year"]: r for r in rates(lg[k], as_of)["rows"]}.get(year)
         if not lr or not lr["opening"]:
             continue
         br = None
         if release is not None and k in release["industries"]:
-            br = {r["year"]: r for r in rates(release["industries"][k], as_of)["rows"]}.get(last_full)
-        out["industries"].append({"name": k, "opening": lr["opening"], "pif": lr["pif"], "pif_n": lr["pif_n"],
-                                  "co": lr["co"], "co_n": lr["co_n"], "pif_rate": lr["pif_rate"],
-                                  "liq_rate": lr["liq_rate"], "severity": lr["severity"],
-                                  "bench_opening": br["opening"] if br else None,
-                                  "bench_pif_rate": br["pif_rate"] if br else None,
-                                  "bench_liq_rate": br["liq_rate"] if br else None,
-                                  "bench_severity": br["severity"] if br else None})
-    out["industries"].sort(key=lambda r: -r["opening"])
+            br = {r["year"]: r for r in rates(release["industries"][k], as_of)["rows"]}.get(year)
+        out.append({"name": k, "opening": lr["opening"], "pif": lr["pif"], "pif_n": lr["pif_n"],
+                    "co": lr["co"], "co_n": lr["co_n"], "pif_rate": lr["pif_rate"],
+                    "liq_rate": lr["liq_rate"], "severity": lr["severity"],
+                    "bench_opening": br["opening"] if br else None,
+                    "bench_pif_rate": br["pif_rate"] if br else None,
+                    "bench_liq_rate": br["liq_rate"] if br else None,
+                    "bench_severity": br["severity"] if br else None})
+    out.sort(key=lambda r: -r["opening"])
     return out
+
+
+def industry_year(rows, as_of, year, release=None):
+    """The By-industry table for one selected year, on request (the dashboard stores only the last complete year).
+    Years offered: the lender's first disbursement year to the AsOfDate's year, as in the annual table. Raises
+    ValueError for any other year."""
+    lg = grid(rows, as_of, key=by_industry)
+    lender = add(lg)
+    if not lender["orig"]:
+        raise ValueError("No loan disbursed on or before the AsOfDate.")
+    first = min(lender["orig"])
+    if not first <= year <= as_of.year:
+        raise ValueError(f"Year must be between {first} and {as_of.year}.")
+    m = months_observed(year, as_of)
+    return {"engine": ENGINE_VERSION, "year": year, "first_year": first, "last_year": as_of.year,
+            "months": m, "partial": m < 12, "pif_dates_caveat": year < PIF_DATES_RELIABLE_FROM,
+            "benchmark": release is not None, "industries": industry_rows(lg, as_of, year, release)}
