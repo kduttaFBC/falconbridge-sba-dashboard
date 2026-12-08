@@ -250,10 +250,15 @@
   <ul class="facts-list fine" id="chart-notes"></ul>
 </section>{% if loan_age %}
 <section class="card perf" id="loan-age">
+  <style>  /* loan-age tables: one figure per row and wrapping flag tags, so 2-5 lenders fit; tscroll scrolls if narrower */
+    #loan-age .la-grid { grid-template-columns: 1fr; }
+    #loan-age .la-t td.num { white-space: normal; min-width: 120px; }
+    #loan-age .la-t .tag-s { display: inline-block; margin: 2px 0 0; }
+  </style>
   <div class="sec-head"><h2>Cumulative by loan age <span class="muted">(all vintages pooled, each lender separately)</span></h2>
     <span class="badge" id="la-provisional">{{ loan_age.label }}</span></div>
   <p class="sub">x: years since first disbursement (0 = year of first disbursement) &middot; each lender's own static pool (Portfolio Analysis &rarr; Static pool) &middot; % of the contributing vintages' original gross amount &middot; bank only, no SBA benchmark</p>
-  <div class="cgrid">{% for m in loan_age.measures %}
+  <div class="cgrid la-grid">{% for m in loan_age.measures %}
     <figure><figcaption>{{ m.title }}</figcaption>
       <div class="cv"><canvas id="c-la-{{ m.key }}" role="img" aria-label="{{ m.title }}"></canvas></div>
       <details open><summary>Table</summary><div class="tscroll"><table class="data la-t" id="t-la-{{ m.key }}"><thead><tr><th>Age</th>{% for c in columns %}<th class="num"><span class="sw" style="border-color:{{ c.color }}"></span>{{ c.name }}</th>{% endfor %}</tr></thead>
