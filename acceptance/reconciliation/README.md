@@ -40,7 +40,7 @@ are not in the SBA data (such loans carry a 2005 date): the existing warnings ap
 - Cumulative loss share = Σ CO$(V, Y) for V ≤ Y ≤ V + k, ÷ Orig(V).
 
 **Pooled curve** (weighted_observed, partial year excluded, minimum 5 contributing vintages):
-- Last complete year C = AsOfDate year − 1 (the AsOfDate year itself when the AsOfDate is 31 December).
+- Last complete year C = last observed year (the AsOfDate year) − 1. The approved method ("partial year excluded") always drops the last observed year, even for an AsOfDate of 31 December; all current releases end before 31 December, so that year is partial.
 - Vintage V contributes at age k when V + k ≤ C.
 - Pooled share at k = Σ over contributing V of cumulative $ through V + k, ÷ Σ over contributing V of Orig(V).
 - Ages with fewer than 5 contributing vintages are calculated but not displayed (the page says which).
