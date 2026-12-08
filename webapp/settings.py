@@ -33,8 +33,6 @@ JOB_TIMEOUT = int(os.environ.get("FBX_JOB_TIMEOUT", "300"))
 # rc1: lenders whose raw loan rows the web process keeps in memory (about 0.3-0.4 GiB each for the largest lenders).
 # 1 bounds the web process; a lender's rows are read again when needed (no result changes). Was 4.
 BANK_CACHE = int(os.environ.get("FBX_BANK_CACHE", "1"))   # seconds; a generation is stopped after this
-# Pending methodology (Stream B / Stream C): sections whose methodology awaits client confirmation are shown only when
-# this is "1". Off by default; production does not set it. Provisional sections are never saved or audited.
 ENABLE_PENDING_METHODOLOGY = os.environ.get("FBX_ENABLE_PENDING_METHODOLOGY","0")=="1"
 
 # Validated deliverables and client files: the app never writes inside these folders.

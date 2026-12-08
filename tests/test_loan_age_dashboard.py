@@ -157,8 +157,10 @@ def test_flag_off_pages_identical_to_fe09d16_templates(flag, monkeypatch):
 
 
 # ---------------------------------------------------------------- c. flag on
-def test_flag_on_dashboard_payload_equals_pooled_curves(flag):
+def test_flag_on_dashboard_payload_equals_pooled_curves(flag, monkeypatch):
     flag(True)
+    from webapp import naics_exclusion as NX       # integration: isolate Stream B from the R-5 display copy (own tests)
+    monkeypatch.setattr(NX, "display_payload", lambda period, sel, payload, h: payload)
     r = client.get("/dashboard", params=DASH)
     assert r.status_code == 200 and 'id="la-card"' in r.text and "Provisional — methodology pending client confirmation" in r.text
     pay = page_payload(r.text)

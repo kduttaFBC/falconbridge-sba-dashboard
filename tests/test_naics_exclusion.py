@@ -361,7 +361,7 @@ def test_switch_on_dashboard_saved_and_audit(old_views, monkeypatch):
     A, client = _client()
     new = _views(client, A)
     for k in new:                                     # audit downloads, loan drill-downs and Compare Lenders unchanged
-        if "_dashboard" not in k:
+        if "_dashboard" not in k and k != "compare":   # integration: Stream D adds its provisional CRE rows to Compare
             assert new[k] == old_views[k], k
     for k in ("ubb_dashboard", "ubb_dashboard_activity", "ubb_dashboard_10y"):
         t = new[k]
