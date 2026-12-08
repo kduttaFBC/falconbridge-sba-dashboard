@@ -116,22 +116,25 @@ Base for all work: production `78e5a88`. Each stream works on its own branch and
 
 | ID | Priority / area | Requirement | Type | Status |
 |---|---|---|---|---|
-| R-1 | P1 Static pool, Workbook tables | Prepayment table (PIF by vintage × PIF year): newest vintage first | Presentation | **In production** (`fe09d16`, 2026-12-08) |
+| R-1 | P1 Static pool, Workbook tables | Prepayment table (PIF by vintage × PIF year): newest vintage first | Presentation | **In production** (`fe09d16`, 2026-12-08); Excel keeps oldest-first (Q-9 confirmed) |
 | R-2 | P1 Static pool, Workbook tables | Loss table (gross charge-offs by vintage × charge-off year): newest vintage first | Presentation | **In production** (`fe09d16`, 2026-12-08) |
-| R-3 | P2 Compare Lenders | Cumulative prepayment by loan age | New analysis (reuses static-pool curves) | Needs Q-2 |
-| R-4 | P2 Compare Lenders | Cumulative loss by loan age | New analysis (reuses static-pool curves) | Needs Q-2 |
-| R-5 | P3 Industry analysis | Exclude missing and N/A NAICS from industry analysis; overall portfolio totals preserved | Display scope | Needs Q-1 |
-| R-6 | P4 Benchmark | SBA prepayment | Partly exists (annual rates, cumulative by vintage, industry-matched) | Needs Q-3 |
-| R-7 | P4 Benchmark | SBA triangle tables | New: release-wide vintage × year grid | Needs Q-3 |
-| R-8 | P4 Benchmark | SBA loan age analysis | New, derived from R-7 grid | Needs Q-2, Q-3 |
-| R-9 | P4 Benchmark | SBA liquidation | Annual rate exists; by vintage/age new | Needs Q-4 |
-| R-10 | P4 Benchmark | SBA charge-off analysis | Triangle + severity, from R-7 grid | Needs Q-4 |
-| R-11 | Executive Portfolio | Remove PURCH(NOT C/O) (%) from the displayed report; calculation unchanged | Presentation | Approved; `1034234` on main |
-| R-12 | Lending Activity | Investigate "Gross vs prior" | Investigation | **Answered** (§8.3) |
-| R-13 | Lending Activity | Rename "Now in default status" → "# of Loans Defaulted" | Label | Approved; `1034234` on main |
-| R-14 | Lending Activity | Rename chart → "Cumulative Default % across Origination Vintages" | Label | Approved; `1034234` on main |
+| R-3 | P2 Compare Lenders | Cumulative prepayment by loan age | New analysis (reuses static-pool curves) | **Approved 2026-12-08** (Q-2: existing method); release `release-2026-12-08` |
+| R-4 | P2 Compare Lenders | Cumulative loss by loan age | New analysis (reuses static-pool curves) | **Approved 2026-12-08** (Q-2); release `release-2026-12-08` |
+| R-5 | P3 Industry analysis | Exclude missing and N/A NAICS from industry analysis; overall portfolio totals preserved | Display scope | **Approved 2026-12-08** (Q-1): N/A and missing excluded from industry analysis and SBA industry comparisons; shares over classified loans; release `release-2026-12-08` |
+| R-6 | P4 Benchmark | SBA prepayment | Partly exists (annual rates, cumulative by vintage, industry-matched) | Annual rates in production; **approved** industry-matched (Q-3) |
+| R-7 | P4 Benchmark | SBA triangle tables | New: release-wide vintage × year grid | **Approved 2026-12-08** (Q-3: lender industries only); release `release-2026-12-08` |
+| R-8 | P4 Benchmark | SBA loan age analysis | New, derived from R-7 grid | **Approved 2026-12-08**; release `release-2026-12-08` |
+| R-9 | P4 Benchmark | SBA liquidation | Annual rate exists; by vintage/age new | **Open (Q-4)**: by-vintage liquidation table stays provisional (off) |
+| R-10 | P4 Benchmark | SBA charge-off analysis | Triangle + severity, from R-7 grid | SBA charge-off triangle approved with R-7; by-vintage gross charge-off and severity **open (Q-4)**, off |
+| R-11 | Executive Portfolio | Remove PURCH(NOT C/O) (%) from the displayed report; calculation unchanged | Presentation | **In production** (`1034234`) |
+| R-12 | Lending Activity | Investigate "Gross vs prior" | Investigation | **Answered** (§8.3); renamed "% Change Orig. Volume", **in production** (`e2da3f8`) |
+| R-13 | Lending Activity | Rename "Now in default status" → "# of Loans Defaulted" | Label | **In production** (`1034234`) |
+| R-14 | Lending Activity | Rename chart → "Cumulative Default % across Origination Vintages" | Label | **In production** (`1034234`); subtitle removed in `e2da3f8` (in production) |
 | R-15 | Prepayments & liquidations | Investigate "SBA paid-in-full rate" | Investigation | **Answered** (§8.3) |
-| R-16 | Benchmark | CRE / Non-CRE bank split (D-06) | Extension | **Authorized 2026-12-08 as Stream D**: branch `streamd-cre-split`, threshold 120 or 180 months (setting), behind `FBX_ENABLE_PENDING_METHODOLOGY` (off in production) until the client confirms (U-4, Q-5) |
+| R-16 | Benchmark | CRE / Non-CRE bank split (D-06) | Extension | **Approved 2026-12-08** (Q-5): CRE = term > 120 months; 180 not approved; release `release-2026-12-08` |
+| R-17 | Prepayments | Implied CPR = 1 − (1 − cumulative prepayment share)^(1 / seasoning years), each vintage and pooled vintages; zero seasoning, partial years and invalid shares handled explicitly | New measure over the validated cumulative share | **Approved 2026-12-08**; branch `r17-implied-cpr`; seasoning convention to confirm (Q-10) |
+| R-18 | Prepayments | By industry: any year, retrieved on request; selected year, SBA population and comparison basis stated | Presentation (same calculations) | Built (`6e99148`); in `release-2026-12-08` |
+| R-19 | Prepayments | Balance at Year-End by industry × year (workbook sheet ChgOffs_byNAICs&ChgOffYr) shown on the dashboard | Presentation | In the Excel workbook; dashboard display not requested yet |
 
 ### 8.2 Streams, ownership and estimates
 
@@ -193,6 +196,15 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 | Q-8 | The chart to rename is Lending Activity "Defaulted loans by origination year" (% Cum. Defaulted by origination year)? | R-14 | Yes |
 | Q-9 | Newest-first order on the dashboard only; the generated Excel keeps FalconBridge's oldest-first rows? | R-1, R-2 | Yes |
 
+**Client decisions received 2026-12-08:** Q-1 exclude N/A (and missing) NAICS from industry analysis and SBA industry comparisons, shares over classified loans · Q-2 existing cumulative loan-age method sufficient · Q-3 SBA triangles cover the lender's industries only · **Q-4 outstanding** · Q-5 CRE = term > 120 months · Q-9 Excel ordering preserved. Q-6, Q-7, Q-8 were implemented as recommended and are in production.
+
+| Q | Open question (2026-12-08) | Blocks |
+|---|---|---|
+| Q-4 | Liquidation and charge-off measures (by-vintage liquidation %, gross charge-off %, severity; original amount vs charge-off amount) | R-9, R-10 by-vintage tables only |
+| Q-10 | Implied CPR seasoning years: mid-year convention (AsOfDate − 1 July of the vintage) for bank and SBA alike, or another definition? | R-17 (implemented with the mid-year default, disclosed) |
+| Q-11 | Should the N/A exclusion also change the confirmed "All SBA 7(a) industry-matched" benchmark population (Benchmark tab, Executive scorecard), which the Excel workbook reproduces? Not changed in this release | R-5 scope |
+| Q-12 | Store the approved sections (NAICS exclusion, CRE/Non-CRE, SBA triangles) in saved analyses and audit downloads? Not in this release | Saved analyses |
+
 ### 8.6 Consolidated integration and regression (Streams A–D)
 
 **Integration branch** `integration-2026-12-08`, created from `1034234` (Stream A: both presentation releases), merging in order: Stream B `streamb-loan-age` → Stream C `streamc-benchmark-triangles` (carries B's `71c47a7` as cherry-pick `2d7c22c`; identical content) → Stream D `streamd-cre-split`. Expected textual conflicts: `webapp/settings.py` (the identical `ENABLE_PENDING_METHODOLOGY` line), `webapp/templates/dashboard.html`, `webapp/app.py`, `webapp/saved.py`, `webapp/compare.py`. Conflicts are resolved by keeping every stream's additions; no calculation is edited during the merge.
@@ -215,6 +227,16 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 
 Independent validation: the integration and gates are run by a reviewer that did not build the streams, from the branch heads, with the stream authors' acceptance scripts plus its own spot recomputations. Production releases continue separately (Stream A); integration never blocks them.
 
+### 8.7 Release R-2026-12-08b (approved methodology and R-17)
+
+**Production baseline and immediate rollback target: `e2da3f8`** (live, confirmed in Render 2026-12-08); earlier fallbacks `1034234`, `fe09d16`, `78e5a88`.
+
+**Branch reconciliation against `e2da3f8`:** `release-2026-12-08` = `afd03da` (Streams B, C, D, R-5) + merge `e2da3f8` + merge `6e99148` (R-18). Every stream and integration branch is contained in it. `preview-workstream-b` is already in production as an equivalent patch. `workbook-tables-descending` holds only this plan. `registration-stage1-1.8` (2026-11-30, generator registration) is not part of this delivery and is not merged.
+
+**Approval model:** approved sections on by default (`FBX_APPROVED_METHODOLOGY`, "0" = kill switch restoring `e2da3f8` output); `FBX_ENABLE_PENDING_METHODOLOGY` (off) now governs only Q-4 sections and exploratory setting overrides. Approved settings are fixed in code. Excel workbooks, audit downloads and saved records unchanged.
+
+**Validation:** gates I-1 to I-8 (§8.6) repeated independently against `e2da3f8`, with the approved configuration as "on" and the kill switch as "off", plus R-17 recomputed independently. No deployment until the gates pass and the owner authorizes.
+
 ## 7. Change log
 
 | Date | Change |
@@ -229,3 +251,6 @@ Independent validation: the integration and gates are run by a reviewer that did
 | 2026-12-08 | Streams B/C: two pre-2005 indicators and minimum contributing vintages (5, setting) directed; consolidated integration and regression plan added (§8.6). |
 | 2026-12-08 | **`fe09d16` deployed** (Render, manual, live 2026-12-08 01:13 UTC / Dec 7 5:13 PM PT; manifest verified). Post-deployment: `/healthz` ok; deployed template confirmed; both Workbook tables on six lender views (UBB full and 10-year, Bank of Hope, US Metro, FinWise, Shoreham; % and $mm; 21,842 cells) equal the `78e5a88` production captures in reverse order, rows strictly newest first, headers unchanged: PASS. Rollback target `78e5a88`. |
 | 2026-12-08 | `1034234` (PURCH(NOT C/O) removed from Executive; "# of Loans Defaulted"; "Cumulative Default % across Origination Vintages") approved and pushed to main (fast-forward from `fe09d16`). Rollback target `fe09d16`; earlier fallback `78e5a88`. |
+| 2026-12-08 | `e2da3f8` ("% Change Orig. Volume"; chart subtitle removed) pushed and **deployed** (confirmed in Render); production validation of `1034234` on six lender views PASS. |
+| 2026-12-08 | Consolidated integration gates I-1..I-8 on `65c3da7` and `afd03da`: PASS (no blocking defect; findings 1–9 recorded). |
+| 2026-12-08 | Client methodology decisions received (Q-1, Q-2, Q-3, Q-5, Q-9; Q-4 open). R-17 Implied CPR added. Release R-2026-12-08b started (§8.7); `release-2026-12-08` reconciled against `e2da3f8`. |
