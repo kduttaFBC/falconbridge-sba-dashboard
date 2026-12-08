@@ -71,7 +71,14 @@ def basis(payload, selection=None):
     }
 
 
+# Display-only blocks that are never part of a client record: "loan_age" is provisional methodology pending client
+# confirmation (settings.ENABLE_PENDING_METHODOLOGY). The saving route stores AN.compute's payload, which never has it;
+# this guards any other caller.
+NOT_SAVED = ("loan_age",)
+
+
 def save(owner, payload, job_id, view, selection=None):
+    payload = {k: v for k, v in payload.items() if k not in NOT_SAVED}
     a = {"id": uuid.uuid4().hex, "owner": owner, "created": datetime.now().isoformat(timespec="seconds"),
          "schema": SCHEMA, "criteria": payload["criteria"], "view": view, "job_id": job_id,
          "basis": basis(payload, selection), "payload": payload}

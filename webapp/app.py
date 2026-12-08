@@ -39,6 +39,7 @@ from . import memguard as MG
 from . import evidence_sections as ES
 from . import generator_bridge as GB
 from . import lending_activity as LA
+from . import loan_age as LAG
 from . import presentation as PR
 from . import preview_auth as PA
 from . import saved as SV
@@ -46,6 +47,8 @@ from . import settings
 from .jobs import JobManager, audit
 
 settings.check_app_data_location()
+if settings.ENABLE_PENDING_METHODOLOGY:
+    LAG.parse_settings()                       # an invalid FBX_LOAN_AGE_SETTINGS stops the start-up with its reason
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.globals["environment"] = settings.environment     # header / footer wording (local vs hosted)
@@ -367,6 +370,15 @@ def resolve_pinned(period, horizon, hstart, hend, hpin=""):
     return h
 
 
+def with_loan_age(payload):
+    """Pending methodology (settings.ENABLE_PENDING_METHODOLOGY, off by default and in production): a shallow copy of
+    the payload with the provisional cumulative-by-loan-age block (webapp/loan_age.py) for display. The cached payload
+    is not changed, so saved analyses, audit downloads and workbooks never carry it. Flag off: the payload itself."""
+    if not settings.ENABLE_PENDING_METHODOLOGY or payload.get("empty") or not payload.get("static_pool"):
+        return payload
+    return dict(payload, loan_age=LAG.panel(payload["static_pool"]))
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, period: str, name: str, state: str, cert: str = "",
               loc: list[str] = Query(default=[]), threshold: str = "", view: str = "both", tab: str = "overview",
@@ -392,7 +404,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
         h, herr = None, str(e)
     if h and h["filter"] and h["kind"] != "custom":
         form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
-    payload = AN.compute(period, sel, t, h) if h else AN.criteria_only(period, sel, t, herr)
+    payload = with_loan_age(AN.compute(period, sel, t, h)) if h else AN.criteria_only(period, sel, t, herr)
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
@@ -410,6 +422,8 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
     any_pre = any(c["pre"] for c in columns)
     partial_year = next((c["_partial_year"] for c in columns if c.get("_partial_year")), None)
     recent_from = next((c["_recent_from"] for c in columns if c.get("_recent_from")), None)
+    la = CMP.loan_age(columns)                 # pending methodology: None unless the flag is on (live comparison only)
+    extra = {"loan_age": la, "loan_age_data": json.dumps(la["chart"])} if la else {}
     return page(request, "compare.html", periods=periods, period=period, threshold=f"{t:,}", t=t, threshold_error=terr,
                 columns=columns, problems=problems, too_many=too_many, max_lenders=CMP.MAX_LENDERS,
                 bench_groups=CMP.BENCH_GROUPS, bench_measures=CMP.BENCH_MEASURES, small_sample=CMP.SMALL_SAMPLE,
@@ -422,7 +436,7 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
                                                     "color": c["color"], **c["series"]} for c in columns],
                                        "partial_year": partial_year, "recent_from": recent_from,
                                        "small_sample": CMP.SMALL_SAMPLE}),
-                chips=CHIPS)
+                chips=CHIPS, **extra)
 
 
 @app.get("/compare", response_class=HTMLResponse)
@@ -474,6 +488,8 @@ def compare(request: Request, period: str = "", threshold: str = "", l: list[str
         col = CMP.column(payload, period, p["cert"], t, extra)
         col.update(color=CMP.COLORS[len(columns)], _partial_year=payload.get("partial_year"),
                    _recent_from=(payload.get("seasoning") or {}).get("recent_from"))
+        if settings.ENABLE_PENDING_METHODOLOGY:
+            col["_loan_age"] = with_loan_age(payload).get("loan_age")
         columns.append(col)
     if columns:
         audit(user, "compare", period=period, threshold=t, horizon=h["kind"], hstart=h["start"] if h["filter"] else None,
