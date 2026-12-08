@@ -986,6 +986,7 @@
     const HID = LA_.ages.filter((a) => a.suppressed).map((a) => a.age);
     const spans = HID.reduce((acc, k) => { const l = acc[acc.length - 1]; if (l && l[1] === k - 1) l[1] = k; else acc.push([k, k]); return acc; }, [])
       .map(([a, b]) => a === b ? String(a) : `${a}–${b}`);
+    const caveat = (x) => { const s = x.text.startsWith(x.label) ? x.text.slice(x.label.length).replace(/^\s*\([^)]*\):\s*/, "") : x.text; return s.charAt(0).toUpperCase() + s.slice(1); };   // tag already names it
     const tagI = (a) => a.includes_pre_2005_vintages ? `<span class="tag-s tag-i" title="${esc(IND.includes_pre_2005_vintages.text)}">${esc(IND.includes_pre_2005_vintages.label)}</span>` : "";
     const tagW = (a) => a.payoffs_dated_2005_understated ? ` <span class="tag-s tag-w" title="${esc(IND.payoffs_dated_2005_understated.text)}">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span>` : "";
     const base = (a) => `${int(a.n_vintages)} vintages · ${int(a.loans)} loans` + (a.below_min_loans ? " · small sample" : "");
@@ -1000,8 +1001,8 @@
       esc(`Age k = years since the calendar year of first disbursement (0 = that year). At age k a vintage contributes if it has been observed through year vintage + k (last ${LA_.include_partial ? "observed" : "complete"} year: ${yl(LA_.last_complete_year)}), so the oldest ages rest on the oldest vintages only.`),
       esc(LA_.method === "weighted_observed" ? "Value at age k = cumulative $ of the contributing vintages through their age k ÷ their original $ (dollar-weighted)." : "Value at age k = unweighted mean of the contributing vintages' own cumulative % at age k."),
       esc("Prepayment: original amount of loans paid in full; loss: gross charge-off amount (no recoveries in the FOIA data). Original gross amounts, not current balances."),
-      `<span class="tag-s tag-i">${esc(IND.includes_pre_2005_vintages.label)}</span> ${esc(IND.includes_pre_2005_vintages.text)}`,
-      `<span class="tag-s tag-w">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span> ${esc(IND.payoffs_dated_2005_understated.text)}`,
+      `<span class="tag-s tag-i">${esc(IND.includes_pre_2005_vintages.label)}</span> ${esc(caveat(IND.includes_pre_2005_vintages))}`,
+      `<span class="tag-s tag-w">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span> ${esc(caveat(IND.payoffs_dated_2005_understated))}`,
       esc(`Ages with fewer than ${int(LA_.min_loans)} contributing loans are tagged "small sample" (shown, not dropped).`),
       ...(HID.length ? [esc(`Age${HID.length > 1 ? "s" : ""} ${spans.join(", ")} not shown: fewer than ${int(LA_.min_vintages)} contributing vintages (setting). The figures are calculated and retained.`)] : []),
     ].map((x) => `<li${x.includes("not shown: fewer than") ? ' id="bsp-suppressed"' : ""}>${x}</li>`).join("");
