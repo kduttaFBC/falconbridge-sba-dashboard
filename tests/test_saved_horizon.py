@@ -176,6 +176,8 @@ def test_version_change_is_shown_and_figures_are_not_recalculated(monkeypatch):
     assert r.status_code == 200 and 'id="version-note"' in r.text and "generator stage1-1.8 (current stage1-9.9)" in r.text
     shown = json.loads(re.search(r'<script id="payload" type="application/json">(.*?)</script>', r.text, re.S).group(1)
                        .replace("<\\/", "</"))
+    assert "implied_cpr" in shown                        # R-17: display-only addition derived from the frozen static pool
+    shown.pop("implied_cpr")
     assert shown == stored                               # the page carries the frozen figures, unchanged
     assert SV.load(aid)["payload"] == stored
 

@@ -38,6 +38,7 @@ from . import compare as CMP
 from . import memguard as MG
 from . import evidence_sections as ES
 from . import generator_bridge as GB
+from . import implied_cpr as ICPR
 from . import lending_activity as LA
 from . import loan_age as LAG
 from . import naics_exclusion as NX
@@ -408,6 +409,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     payload = with_loan_age(AN.compute(period, sel, t, h)) if h else AN.criteria_only(period, sel, t, herr)
     if settings.ENABLE_PENDING_METHODOLOGY and h:      # R-5 provisional: display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
+    payload = ICPR.display_payload(payload)            # R-17: display copy, after every other display transform
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
@@ -426,6 +428,8 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
     partial_year = next((c["_partial_year"] for c in columns if c.get("_partial_year")), None)
     recent_from = next((c["_recent_from"] for c in columns if c.get("_recent_from")), None)
     la = CMP.loan_age(columns)                 # pending methodology: None unless the flag is on (live comparison only)
+    if la:                                     # R-17: implied CPR of each lender's displayed pooled prepayment curve
+        la["cpr_rows"] = ICPR.compare_rows(columns, len(la["measures"][0]["rows"]))
     extra = {"loan_age": la, "loan_age_data": json.dumps(la["chart"])} if la else {}
     return page(request, "compare.html", periods=periods, period=period, threshold=f"{t:,}", t=t, threshold_error=terr,
                 columns=columns, problems=problems, too_many=too_many, max_lenders=CMP.MAX_LENDERS,
@@ -621,7 +625,8 @@ def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str =
     loc = c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else []
     hz = b["horizon"]
     audit(user, "open_analysis", analysis=a["id"])
-    return page(request, "dashboard.html", payload=a["payload"], data=json.dumps(a["payload"], default=str),
+    shown = ICPR.display_payload(a["payload"])        # R-17: display copy from the frozen static pool; record unchanged
+    return page(request, "dashboard.html", payload=shown, data=json.dumps(shown, default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
                 saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),
                        "version_changes": SV.version_changes(b, AN.current_versions())},
