@@ -131,7 +131,7 @@ Base for all work: production `78e5a88`. Each stream works on its own branch and
 | R-13 | Lending Activity | Rename "Now in default status" → "# of Loans Defaulted" | Label | **Population verified** (§8.3); scope Q-7 |
 | R-14 | Lending Activity | Rename chart → "Cumulative Default % across Origination Vintages" | Label | Ready; confirm chart Q-8 |
 | R-15 | Prepayments & liquidations | Investigate "SBA paid-in-full rate" | Investigation | **Answered** (§8.3) |
-| (R-16) | Benchmark | CRE / Non-CRE bank split (D-06) | Extension | Not in the 2026-12-07 list; Q-5 |
+| R-16 | Benchmark | CRE / Non-CRE bank split (D-06) | Extension | **Authorized 2026-12-08 as Stream D**: branch `streamd-cre-split`, threshold 120 or 180 months (setting), behind `FBX_ENABLE_PENDING_METHODOLOGY` (off in production) until the client confirms (U-4, Q-5) |
 
 ### 8.2 Streams, ownership and estimates
 
@@ -202,3 +202,4 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 | 2026-12-07 | M6 regression and memory validation; release R-2026-12-07 prepared (not pushed). Load harness covers the prepayment download and United Business Bank. |
 | 2026-12-07 | R-2026-12-07 deployed (`78e5a88`). Delivery plan D-2026-12-08 added (§8); R-1/R-2 implemented on `workbook-tables-descending` (not pushed). |
 | 2026-12-08 | Memory acceptance criteria revised (§6.1): working memory, file cache, pressure, OOM, restarts. Owner accepted the R-2026-12-07 memory diagnostics. |
+| 2026-12-08 | Streams B and C dashboard integration started on their branches behind `FBX_ENABLE_PENDING_METHODOLOGY` (off by default; provisional figures not stored in saved analyses or audit downloads). Stream D (bank CRE / Non-CRE, 120 or 180 months) authorized and started. |
