@@ -88,7 +88,25 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 | Release commit | The head of `prepayment-analytics` after this entry. Contents over origin/main `820a31f`: ae685a3, b6be16d (eligibility audit, approved 2026-12-02), ed3234d (prepayment Phase 1), plus the acceptance harness and this plan. |
 | Not in the release | The 15 uncommitted eligibility files (refusal wording, version-notice canonicalisation, workbook label disclosures C-3/C-4/C-5); CRE/Non-CRE bank split (D-06); U-1 to U-7; D-01 to D-13 |
 | Production version | **Deployed 2026-12-07 ~17:38 UTC: `78e5a88`** on falconbridge-foia (https://falconbridge-foia.onrender.com). Rollback target `820a31f` (fallback `12cc7ef`). Pre-release backup `/var/data/app_data_backup_20261207_prerelease.tgz` (SHA-256 f663d111…6b915); disk snapshot 2026-12-06 16:27. |
-| Post-deployment checklist | Items 1–10 and 12 PASS. Item 11: external probes at 22:35 UTC (about 5 h after deploy) healthy (`/healthz` 200 in 0.15–0.20 s; UBB dashboard 200 in 0.67 s); Render memory/restart evidence still to be attached. Item 13: this entry. |
+| Post-deployment checklist | Items 1–10 and 12 PASS. Item 11: memory diagnostics accepted by the owner 2026-12-08 (below); closes when Render Logs and Events show no exceptions, HTTP 5xx or restarts since 17:36 UTC. Item 13: this entry, closed with item 11. |
+
+### 6.1 Memory acceptance criteria (revised 2026-12-08)
+
+The Render container figure (`memory.current`, `memory.peak`, and the Render Metrics chart) includes the Linux file cache. The startup manifest check and the release streams fill that cache up to the 2 GiB limit, where the kernel reclaims it, so a container figure near 2,048 MiB is expected and is **not** a failure. The original "below 1.9 GB" test was written against that figure and is replaced by:
+
+| # | Measure (Render Shell, cgroup v2) | Pass | Rollback trigger |
+|---|---|---|---|
+| M-1 | Working memory = `anon` + `shmem` + (`kernel` − `slab_reclaimable`) from `memory.stat` | ≤ 1,300 MiB with no workbook job running | > 1,900 MiB sustained for 10 minutes |
+| M-2 | File cache: `file` / `inactive_file` | Informational only; excluded from M-1 | None |
+| M-3 | Memory pressure: `memory.pressure` | `full avg300` < 1.0 and `some avg300` < 5.0 | `full avg60` > 10 |
+| M-4 | OOM: `memory.events` `oom_kill`, `oom_group_kill` | 0, unchanged since the deploy | Any increase |
+| M-5 | Restarts: start time of `python -m webapp`; Render Events | Equals the deploy time; no "instance restarted" / out-of-memory event | Any restart |
+| M-6 | Refusals: `*_refused*` in the audit log | Only the memory guard's documented refusals | Any unexplained refusal |
+| M-7 | Render Logs | No `Traceback`, `ERROR` or HTTP 5xx (other than guard 503s) | Any |
+
+`memory.events max` counts the kernel reclaiming cache at the limit; it is expected and is not a trigger when M-3 and M-4 pass.
+
+Measured for R-2026-12-07 on 2026-12-08 ~00:27 UTC (6 h 50 min after deploy): working memory 503 MiB (`anon` 501, `shmem` 0, unreclaimable kernel 2); file cache 1,496 MiB (1,494 inactive); `memory.current` 2,018 MiB; pressure all averages 0.00 (70 ms total stall); `oom_kill` 0; one web process since 17:36:29 UTC; no refusals since the deploy (the 4 in the log are Wells Fargo generation refusals of 2026-12-01, by design). M-1 to M-6 PASS; M-7 pending.
 
 ## 8. Delivery D-2026-12-08: client requirements received 2026-12-07
 
@@ -183,3 +201,4 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 | 2026-12-06 | M1–M5 delivered: engine, release grid, independent reconciliation, dashboard section, audit download. U-7 recorded. |
 | 2026-12-07 | M6 regression and memory validation; release R-2026-12-07 prepared (not pushed). Load harness covers the prepayment download and United Business Bank. |
 | 2026-12-07 | R-2026-12-07 deployed (`78e5a88`). Delivery plan D-2026-12-08 added (§8); R-1/R-2 implemented on `workbook-tables-descending` (not pushed). |
+| 2026-12-08 | Memory acceptance criteria revised (§6.1): working memory, file cache, pressure, OOM, restarts. Owner accepted the R-2026-12-07 memory diagnostics. |
