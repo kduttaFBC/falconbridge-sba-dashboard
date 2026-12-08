@@ -307,19 +307,33 @@ Status: **assessment only; no development until the owner approves.** Separate f
 | D-1 | — | Deferred | — | — |
 | T-1 | `audit()` event log (JSON lines) | History view/reporting | Separate track | — |
 
-### 9.5 Implementation plan (after approval)
+### 9.5 Implementation plan — revised 2026-12-08 (minimum change; supersedes the 3-week plan)
 
-| Phase | Scope | Estimate |
-|---|---|---|
-| P0 | Client decisions Q-13 to Q-20 | — |
-| P1 | Population specification (validated, hashed) and central release-wide loan table (extends `benchmark.population`: lender, term, FD ordinal, PIF/CO dates, status group, N/A flag), disk-cached; filter engine | 3 days |
-| P2 | Aggregation from a filtered population to the existing calculation shapes (static pool, loan-age curves, Implied CPR, prepayment/liquidation, vintage/status tables); equality tests vs existing per-lender and benchmark paths | 3 days |
-| P3 | Population builder and results pages (counts incl. N/A, static pool graphs, curves, CPR, disclosures) | 2–3 days |
-| P4 | Benchmark comparison for pools (per Q-15) | 1–2 days |
-| P5 | Saved population analyses; audit download and Excel output for pools (per Q-19) | 3–4 days |
-| P6 | Independent validation gates and memory load test | 2 days |
+Objective: flexible historical loan performance analysis of a filtered population, reusing the validated calculations and charts. Not a platform redesign: existing lender dashboards, Compare, workbooks, audit downloads and saved analyses are not changed.
 
-About 3 weeks sequential; about 2 weeks with P3/P4 and P5 in parallel streams. Existing per-lender pages, workbooks and saved analyses stay unchanged unless Q-13 extends the FD horizon to them.
+**Minimum architectural change (three components, nothing else):**
+1. **Release-wide loan table**: one compact per-loan array set per release, built in one streaming pass with the *lender* eligibility rules (`exclusion_reason`, F4 Date exceptions) over every approval year, disk-cached like the benchmark population. Fields: lender key (as resolved by the lender directory), NaicsDescription index (N/A and missing flagged), GrossApproval (rounded), TermInMonths, FirstDisbursementDate ordinal, paid-in-full and charge-off year, GrossChargeOffAmount. Estimated ~60–70 MiB resident for ~1.9 M records. (The existing benchmark arrays cannot be reused as is: FY2000-onward only, no lender, term or FD date.)
+2. **Population filter**: one validated specification — lenders (all / one / several, pooled), industries, NAICS N/A and missing include/exclude with counts, GrossApproval range, term (all / range / CRE > 120 / Non-CRE), FirstDisbursementDate horizon (start and end inclusive; performance observed through the AsOfDate) — hashed as the cache key (bounded LRU), checked by the memory guard.
+3. **Aggregator**: filtered loans → the input shapes the validated modules already take (static-pool triangle cells, prepayment year grid). Downstream unchanged: `static_pool` tables and charts, `loan_age.pooled_curves` (approved), `implied_cpr` (R-17), `prepayment.rates`/`cumulative`, vintage summary.
+
+Plus one page: the population filter form and its results, reusing the dashboard's static-pool, loan-age, Implied CPR and prepayment chart/table code (moved into shared partials, without changing their output).
+
+**Acceptance that proves reuse:** a one-lender population equals that lender's existing static pool, loan-age, CPR and prepayment figures exactly (UBB, Bank of Hope, US Metro, FinWise, Shoreham); an industry population equals the release benchmark grids; classified + N/A/missing = total; CRE + Non-CRE = total.
+
+| Phase | Delivers | Independent? | Estimate |
+|---|---|---|---|
+| A | Loan table, filter, aggregator, equality tests | Engine only (no UI) | 2 days |
+| B | Population page: filters, counts (N/A shown), static-pool tables and graphs, cumulative prepayment and charge-off by loan age, Implied CPR (vintages and pooled), annual prepayment/liquidation, vintage summary, disclosures | **A+B+C = first deliverable** | 2–3 days |
+| C | Independent validation gates, memory and latency (all-lender population), Render cold-start cache build | | 1–1.5 days |
+| — | **Core release** | | **~5–6.5 working days (about 1 week)** |
+| D | Comparison against all SBA loans with the same filters except lender (the engine run twice) | Optional, after core | 1 day |
+| E | Exports for populations: aggregate tables to Excel/CSV; loan list capped or CSV (Excel row limit) | Separate track | 2–3 days |
+| F | Saved population analyses | Separate track | 2 days |
+| G | FirstDisbursementDate horizon on the existing lender dashboards and workbooks (only if Q-13 extends it) | Separate track | 2–3 days |
+| T-1 | User activity audit history | Separate track | 1–2 days |
+| D-1 | Password protection | Deferred | — |
+
+Prerequisite: release R-2026-12-08b (approved loan-age methodology and R-17) deployed first, since the population page reuses it. Decisions needed before A: Q-14 (default: validated calendar-year loan age), Q-17, Q-18, Q-20 (defaults: rounded GrossApproval, inclusive bounds, TermInMonths, CRE > 120, unchanged eligibility rules). Q-15 only for D, Q-19 only for E, Q-13 only for G; Q-16 answered by FP-1 as pooled (side by side stays in Compare).
 
 ### 9.6 Client questions
 
@@ -352,3 +366,4 @@ About 3 weeks sequential; about 2 weeks with P3/P4 and P5 in parallel streams. E
 | 2026-12-08 | Consolidated integration gates I-1..I-8 on `65c3da7` and `afd03da`: PASS (no blocking defect; findings 1–9 recorded). |
 | 2026-12-08 | Client methodology decisions received (Q-1, Q-2, Q-3, Q-5, Q-9; Q-4 open). R-17 Implied CPR added. Release R-2026-12-08b started (§8.7); `release-2026-12-08` reconciled against `e2da3f8`. |
 | 2026-12-08 | Flexible loan population analysis (FP-1..FP-6, FA-1..FA-4) assessed (§9): architecture, traceability, plan, questions Q-13..Q-20. Not started pending approval. Password protection deferred; activity audit history a separate track. |
+| 2026-12-08 | §9.5 revised: minimum-change plan (loan table, filter, aggregator, one page), core ~1 week; exports, saved populations, FD horizon on lender dashboards and activity history as separate tracks. Not started. |
