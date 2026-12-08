@@ -40,6 +40,7 @@ from . import evidence_sections as ES
 from . import generator_bridge as GB
 from . import lending_activity as LA
 from . import loan_age as LAG
+from . import methodology as M
 from . import naics_exclusion as NX
 from . import presentation as PR
 from . import preview_auth as PA
@@ -48,8 +49,8 @@ from . import settings
 from .jobs import JobManager, audit
 
 settings.check_app_data_location()
-if settings.ENABLE_PENDING_METHODOLOGY:
-    LAG.parse_settings()                       # an invalid FBX_LOAN_AGE_SETTINGS stops the start-up with its reason
+M.validate_overrides()        # pending switch on: an invalid override stops the start-up with its reason; off: not read
+M.report()                    # one start-up line: switch states, overrides ignored
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.globals["environment"] = settings.environment     # header / footer wording (local vs hosted)
@@ -372,10 +373,11 @@ def resolve_pinned(period, horizon, hstart, hend, hpin=""):
 
 
 def with_loan_age(payload):
-    """Pending methodology (settings.ENABLE_PENDING_METHODOLOGY, off by default and in production): a shallow copy of
-    the payload with the provisional cumulative-by-loan-age block (webapp/loan_age.py) for display. The cached payload
-    is not changed, so saved analyses, audit downloads and workbooks never carry it. Flag off: the payload itself."""
-    if not settings.ENABLE_PENDING_METHODOLOGY or payload.get("empty") or not payload.get("static_pool"):
+    """Approved methodology (client decision 2, 8 December 2026; settings.APPROVED_METHODOLOGY): a shallow copy of the
+    payload with the cumulative-by-loan-age block (webapp/loan_age.py) for display, derived from the payload's own
+    static pool (a saved analysis: its frozen static pool). The payload is not changed, so saved records, audit
+    downloads and workbooks never carry it. Kill switch: the payload itself."""
+    if not M.approved() or payload.get("empty") or not payload.get("static_pool"):
         return payload
     return dict(payload, loan_age=LAG.panel(payload["static_pool"]))
 
@@ -406,7 +408,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     if h and h["filter"] and h["kind"] != "custom":
         form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
     payload = with_loan_age(AN.compute(period, sel, t, h)) if h else AN.criteria_only(period, sel, t, herr)
-    if settings.ENABLE_PENDING_METHODOLOGY and h:      # R-5 provisional: display copy only (never saved or audited)
+    if M.approved() and h:          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
@@ -439,7 +441,8 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
                                                     "color": c["color"], **c["series"]} for c in columns],
                                        "partial_year": partial_year, "recent_from": recent_from,
                                        "small_sample": CMP.SMALL_SAMPLE}),
-                chips=CHIPS, **extra)
+                chips=CHIPS, cre_all=bool(columns) and all(c.get("provisional_cre") for c in columns),
+                na_note=M.BENCHMARK_NA_NOTE if M.approved() and columns else None, **extra)
 
 
 @app.get("/compare", response_class=HTMLResponse)
@@ -491,7 +494,7 @@ def compare(request: Request, period: str = "", threshold: str = "", l: list[str
         col = CMP.column(payload, period, p["cert"], t, extra)
         col.update(color=CMP.COLORS[len(columns)], _partial_year=payload.get("partial_year"),
                    _recent_from=(payload.get("seasoning") or {}).get("recent_from"))
-        if settings.ENABLE_PENDING_METHODOLOGY:
+        if M.approved():
             col["_loan_age"] = with_loan_age(payload).get("loan_age")
         columns.append(col)
     if columns:
@@ -543,6 +546,8 @@ def compare_saved(request: Request, a: list[str] = Query(default=[]), tab: str =
                 continue
             col.update(color=CMP.COLORS[len(columns)], _partial_year=x["payload"].get("partial_year"),
                        _recent_from=(x["payload"].get("seasoning") or {}).get("recent_from"), saved=it["title"])
+            if M.approved():                      # derived from the frozen static pool (nothing recalculated)
+                col["_loan_age"] = with_loan_age(x["payload"]).get("loan_age")
             columns.append(col)
     audit(user, "compare_saved", analyses=ids, compatible=compat["ok"], reasons=compat["reasons"])
     periods = list(GB.periods())
@@ -621,10 +626,12 @@ def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str =
     loc = c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else []
     hz = b["horizon"]
     audit(user, "open_analysis", analysis=a["id"])
-    return page(request, "dashboard.html", payload=a["payload"], data=json.dumps(a["payload"], default=str),
+    shown = with_loan_age(a["payload"])           # approved loan age from the frozen static pool; record unchanged
+    return page(request, "dashboard.html", payload=shown, data=json.dumps(shown, default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
                 saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),
-                       "version_changes": SV.version_changes(b, AN.current_versions())},
+                       "version_changes": SV.version_changes(b, AN.current_versions()),
+                       "methodology_note": M.SAVED_NOTE if M.approved() else None},
                 form={"period": c["period"], "name": c["bank_name"], "state": c["bank_state"], "cert": c["cert"] or "",
                       "loc": loc, "threshold": f"{c['threshold']:,}"},
                 query=_criteria_query(c["period"], c["bank_name"], c["bank_state"], c["cert"], loc, c["threshold"],
@@ -786,6 +793,7 @@ def dashboard_prepayment_industries(request: Request, period: str, name: str, st
         res = AN.prepayment_industry_year(period, sel, h, year)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    res = NX.industry_year_view(res)      # decision 1: the same industries as the page's default year (live only)
     return dict(res, source="Calculated on request from the release")
 
 

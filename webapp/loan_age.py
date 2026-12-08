@@ -13,7 +13,10 @@ static pool's last observed year, the release's as-of year, which is a partial y
       V..V+k  (the same cells as static_pool's curve_co[k]; the workbook's charge-off % cells before year V are blank)
   Paid-in-full / charge-off dates after the AsOfDate are static_pool Date exceptions and are in no cell.
 
-Pooling across vintages is an OPEN CLIENT QUESTION; the choice is a parameter, not a decision:
+Pooling across vintages: APPROVED by FalconBridge on 8 December 2026 (decision 2: the existing cumulative loan-age
+methodology, current defaults SETTINGS, min_vintages 5 included). The same settings apply to the bank (this module's
+panel) and to the SBA benchmark (benchmark_analysis.loan_age): one source, effective_settings(). The options remain
+parameters of pooled_curves:
   include_partial (default False): the last complete year C is L - 1; with include_partial=True, C = L (the partial
       as-of year counts as observed).  At age k, vintage V CONTRIBUTES iff V + k <= C and V is inside the vintage range.
       The contributing set shrinks as k grows (oldest vintages only at the longest ages).
@@ -33,21 +36,25 @@ lender's PerformanceSummary vintage count shown by static_pool); loan_counts={vi
 """
 
 import json
-import os
+
+from . import methodology as M
 
 METHODS = ("weighted_observed", "simple_average")
 
-# Methodology settings (defaults = the recommended, still provisional, choices). Overridable without code changes by
-# the environment variable FBX_LOAN_AGE_SETTINGS, a JSON object with any of these keys, e.g.
+# Methodology settings: the APPROVED values (client decision 2, 8 December 2026), for the bank AND the SBA benchmark.
+# Exploratory override (only with FBX_ENABLE_PENDING_METHODOLOGY=1; otherwise the variable is not read): the
+# environment variable FBX_LOAN_AGE_SETTINGS, a JSON object with any of these keys, e.g.
 #   FBX_LOAN_AGE_SETTINGS='{"method": "simple_average", "include_partial": true, "first_vintage": 2005}'
-# Unknown keys and invalid values are refused (SettingsError) - never silently ignored.
+# Unknown keys and invalid values are refused (SettingsError) - never silently ignored. Overridden settings are
+# labelled exploratory, never "confirmed".
 SETTINGS = {"method": "weighted_observed", "include_partial": False, "min_loans": 10, "first_vintage": None,
             "last_vintage": None, "max_age": None, "min_vintages": 5}
 # Display only (not a pooled_curves parameter): ages with fewer contributing vintages than min_vintages are calculated
 # and kept in the payload (suppressed=True) but not charted or tabulated; every view says so.
 DISPLAY_SETTINGS = ("min_vintages",)
 SETTINGS_ENV = "FBX_LOAN_AGE_SETTINGS"
-PROVISIONAL_LABEL = "Provisional \u2014 methodology pending client confirmation"
+PROVISIONAL_LABEL = M.EXPLORATORY_LABEL        # settings other than the approved ones (exploratory override)
+APPROVED_LABEL = M.APPROVED_LABEL
 
 
 class SettingsError(ValueError):
@@ -60,8 +67,9 @@ def _int(v):
 
 def parse_settings(text=None):
     """Effective settings: SETTINGS overridden by the JSON object `text` (default: the FBX_LOAN_AGE_SETTINGS
-    environment variable; unset or empty = the defaults). Raises SettingsError with the reason when invalid."""
-    text = os.environ.get(SETTINGS_ENV, "") if text is None else text
+    environment variable, read only with the pending switch on; unset or empty = the approved settings). Raises
+    SettingsError with the reason when invalid."""
+    text = M.env_override(SETTINGS_ENV) if text is None else text
     out = dict(SETTINGS)
     if not text.strip():
         return out
@@ -92,6 +100,15 @@ def parse_settings(text=None):
         raise SettingsError(f"{SETTINGS_ENV}: first_vintage ({out['first_vintage']}) is after last_vintage "
                             f"({out['last_vintage']})")
     return out
+
+
+def effective_settings():
+    """The loan-age settings in effect for the bank and the SBA benchmark alike (one source)."""
+    return parse_settings()
+
+
+def is_approved(cfg):
+    return dict(cfg) == SETTINGS
 
 
 def cumulative_mm(v, years, through):
@@ -202,7 +219,7 @@ def suppression_text(suppressed, min_vintages):
 
 def panel(sp, cfg=None, pif_dates_from=None):
     """Display block for one static-pool result (the dashboard payload's "static_pool"): pooled_curves with the
-    effective settings, unchanged under "curves", plus the provisional marker, the settings used (and in plain words)
+    effective settings, unchanged under "curves", plus the methodology label (approved, or exploratory when overridden), the settings used (and in plain words)
     and per-age flags:
       small_sample     = below_min_loans;
       pre_pif_vintages = (informational, prepayment only) a contributing vintage was first disbursed before
@@ -213,7 +230,7 @@ def panel(sp, cfg=None, pif_dates_from=None):
     Display only: never stored."""
     if not sp or "vintages" not in sp:
         return None
-    cfg = parse_settings() if cfg is None else cfg
+    cfg = effective_settings() if cfg is None else cfg
     pf = pif_dates_from or sp.get("pif_dates_from") or 2005
     curves = pooled_curves(sp, **{k: v for k, v in cfg.items() if k not in DISPLAY_SETTINGS})
     flags = []
@@ -224,7 +241,8 @@ def panel(sp, cfg=None, pif_dates_from=None):
                       "pif_dated_2005": any(v + a["age"] < pf for v in a["vintages"]),
                       "suppressed": a["n_vintages"] < cfg["min_vintages"]})
     suppressed = [a["age"] for a, f in zip(curves["ages"], flags) if f["suppressed"]]
-    return {"provisional": True, "label": PROVISIONAL_LABEL, "settings": cfg,
+    ok = is_approved(cfg)
+    return {"provisional": not ok, "approved": ok, "label": M.label(ok), "settings": cfg,
             "settings_text": settings_text(cfg, curves["last_observed_year"]), "pif_dates_from": pf,
             "indicators": {k: {"label": l, "text": t} for k, (l, t) in indicator_texts(pf).items()},
             "suppressed_ages": suppressed, "suppression_text": suppression_text(suppressed, cfg["min_vintages"]),

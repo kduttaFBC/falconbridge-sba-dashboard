@@ -1,36 +1,41 @@
-"""R-5 (PROVISIONAL, pending client confirmation; open client question Q-1): exclude loans without a usable NAICS
-industry from the industry-analysis views, keeping every portfolio-level total.
+"""R-5: exclude loans without a usable NAICS industry from the industry-analysis views and from the SBA industry
+comparisons, keeping every portfolio-level total. APPROVED by FalconBridge on 8 December 2026 (client decision 1:
+"exclude N/A NAICS (and missing) from industry analysis and from SBA industry comparisons; industry percentages use
+classified loans"). Shown on live dashboards while settings.APPROVED_METHODOLOGY is on (FBX_APPROVED_METHODOLOGY=0,
+the kill switch, restores the confirmed views). FBX_NAICS_SETTINGS (exploratory) is read only with the pending switch.
 
-Shown only with the pending-methodology switch on (settings.ENABLE_PENDING_METHODOLOGY). With it off nothing here
-runs and every output is the confirmed one.
-
-What is excluded (FBX_NAICS_SETTINGS "exclude"; industry rows are keyed by NaicsDescription, so the test is on it):
+What is excluded (industry rows are keyed by NaicsDescription, so the test is on it):
   * "N/A"     - NaicsDescription is "N/A" (config.NA_SECTOR). fix_foia.py writes "N/A" for every blank NaicsCode, so
                 this is the "no NAICS code" industry the dashboard labels "Not classified (no NAICS code)".
-  * "missing" - NaicsDescription blank. No eligible loan of the 2026-06-30 or 2026-09-30 releases has one (the only
-                such record in 2026-09-30 is not eligible); kept so a future release cannot slip one through.
+  * "missing" - NaicsDescription blank. No eligible loan of the 2026-06-30 or 2026-09-30 releases has one; kept so a
+                future release cannot slip one through.
 
 How: a FILTER at the payload-building layer. No calculation module is called differently and no confirmed figure is
 changed: the excluded rows are removed from copies of the industry sections of an already computed dashboard payload,
 the excluded totals are the sums of those removed rows (or, for the prepayment table, of the same engine's per-industry
 grids, prepayment.grid), and each affected view carries a reconciling line: classified + excluded = portfolio total.
+The SBA industry comparisons use the same engines on the lender's industries other than N/A (prepayment.add over the
+release grid; benchmark_static_pool.benchmark_triangle via analysis.benchmark_static_pool).
 
-Never applied to: portfolio totals, vintages, headline measures, the benchmark groups, the Excel workbook, saved
-analyses (saved.save refuses a payload carrying PAYLOAD_KEY), audit downloads, Compare Lenders, loan drill-downs.
-Only the /dashboard page asks for it (display_payload); the cached AN.compute payload is never modified.
+INVENTORY (below) lists every industry view and industry-matched SBA calculation, and whether it excludes N/A.
+Never applied to (deliberately, open confirmation point): the confirmed "All SBA 7(a)" industry-matched benchmark
+population of the Benchmark tab and Executive scorecard (reproduced by the Excel workbook), portfolio totals, the Excel
+workbook, saved analyses (saved.save refuses a payload carrying PAYLOAD_KEY), audit downloads, loan drill-downs.
+Only the live /dashboard page asks for it (display_payload); the cached AN.compute payload is never modified.
 """
 import copy
 import json
-import os
+import threading
+from collections import OrderedDict
 
 from . import generator_bridge as GB
 from . import prepayment as PP
-from . import settings
+from . import methodology as M
 
 C, HZ = GB.GC, GB.HZ
 PAYLOAD_KEY = "provisional_naics"
-LABEL = "Provisional — pending client confirmation"
-VERSION = "naics-exclusion-0.1 (provisional)"
+LABEL = M.APPROVED_LABEL
+VERSION = "naics-exclusion-1.0"
 
 EXCLUDE_CHOICES = ("N/A", "missing")
 SCOPE_CHOICES = ("industries_tab", "lending_activity", "prepayment_industry", "insights")
@@ -40,8 +45,10 @@ SCOPE_NAMES = {"industries_tab": "Portfolio Analysis > Industries",
                "insights": "Executive Portfolio industry observation"}
 DENOMINATORS = ("classified", "total")
 BENCH_MATCH = ("unchanged", "exclude_na")
+# The APPROVED settings (client decision 1, 8 December 2026).
 DEFAULTS = {"exclude": ["N/A", "missing"], "scope": list(SCOPE_CHOICES), "share_denominator": "classified",
-            "benchmark_industry_match": "unchanged"}
+            "benchmark_industry_match": "exclude_na"}
+APPROVED_SETTINGS = DEFAULTS
 
 # Additive measures of an industry row (threshold_analysis block); their sum over every industry is the total row.
 ADDITIVE = ("loans", "orig", "guar", "unguar", "active", "active_orig", "age_loans", "age_excluded", "chgoff",
@@ -89,15 +96,13 @@ def parse_settings(text):
     return out
 
 
-def _load():
-    raw = os.environ.get("FBX_NAICS_SETTINGS", "")
-    try:
-        return parse_settings(raw)
-    except SettingsError as e:
-        raise SystemExit(f"FBX_NAICS_SETTINGS={raw!r} is not valid: {e}. The application was not started.") from None
+def effective_settings():
+    """The approved settings, or (pending switch on only) FBX_NAICS_SETTINGS. Raises SettingsError when invalid."""
+    return parse_settings(M.env_override("FBX_NAICS_SETTINGS"))
 
 
-NAICS_SETTINGS = _load()
+def label(cfg):
+    return M.label(cfg == APPROVED_SETTINGS)
 
 
 def excluded_name(name, cfg):
@@ -127,11 +132,14 @@ def settings_text(cfg):
           cfg["share_denominator"] == "classified" else
           "Industry shares are calculated over the whole portfolio, so the shown industries add up to less than "
           "100% (the excluded loans make up the rest). ")
-    t += ("The prepayment SBA benchmark still includes the N/A industry when the bank has N/A loans (rule C-8). "
+    t += ("The prepayment SBA benchmark, the SBA benchmark triangles and the Benchmark tab industry comparison still "
+          "include the N/A industry when the bank has N/A loans (rule C-8). "
           if cfg["benchmark_industry_match"] == "unchanged" else
-          "The prepayment SBA benchmark leaves out the N/A industry. ")
-    return t + ("Portfolio totals, vintages, headline measures, the Excel workbook, saved analyses and audit "
-                "downloads are not changed.")
+          "SBA industry comparisons (prepayment SBA benchmark, SBA benchmark triangles and loan-age curves, Benchmark "
+          "tab industry comparison) leave out the N/A industry. ")
+    return t + ("Portfolio totals, vintages, headline measures, the All SBA 7(a) benchmark groups (the confirmed "
+                "population, which still includes N/A), the Excel workbook, saved analyses and audit downloads are not "
+                "changed.")
 
 
 def money_short(v):
@@ -228,7 +236,7 @@ def _prepayment(ppd, rows, as_of, cfg, release):
            "text": reconcile_text(exc["loans"], exc["gross"], portfolio["loans"], portfolio["gross"], cfg, extra)}
     out = dict(ppd, industries=[r for r in ppd["industries"] if not excluded_name(r["name"], cfg)])
     if cfg["benchmark_industry_match"] == "exclude_na" and ppd.get("benchmark") and release is not None:
-        inds = [k for k in sorted(lg) if k != C.NA_SECTOR]
+        inds = [k for k in sorted(lg) if not excluded_name(k, cfg)]
         bg = PP.add(release["industries"], inds)
         first = ppd["first_year"]
         out["benchmark"] = dict(ppd["benchmark"], rows=PP._rows(PP.rates(bg, as_of), first), checks=PP._checks(bg),
@@ -242,6 +250,9 @@ def _prepayment(ppd, rows, as_of, cfg, release):
         rec["benchmark"] = {"industries_before": ppd["benchmark"]["industries"], "industries_after": len(inds),
                             "loans_before": ppd["benchmark"]["loans"], "loans_after": bg["loans"]}
     return out, rec
+
+
+INSIGHT_LABEL = "Industry analysis"
 
 
 def _insights(ins, bank, cfg):
@@ -268,7 +279,7 @@ def _insights(ins, bank, cfg):
                         f"Largest industry {IN.industry_name(top['name'])}, {IN.pct(top['share'])} of original gross "
                         f"amount{base}" + (f"; largest five industries {IN.pct(top5)}" if top5 is not None else "")
                         + f"; {IN.plural(len(inds), 'industry')} with loans."})
-        new.append({"kind": "limit", "label": "Industry analysis (provisional)", "text": f"{LABEL}. {rec['text']}"})
+        new.append({"kind": "limit", "label": INSIGHT_LABEL, "text": f"{label(cfg)}. {rec['text']}"})
         grp["lines"] = lines[:at] + new + lines[at:]
     return out, recs
 
@@ -277,7 +288,7 @@ def build(payload, rows, as_of, cfg=None, release=None):
     """The dashboard display copy: payload unchanged except copies of the scoped industry sections, plus PAYLOAD_KEY.
     rows = the analysis population (the lender's eligible rows within the horizon), used for the prepayment table's
     per-industry grids and for the loan-level NAICS check only."""
-    cfg = cfg or NAICS_SETTINGS
+    cfg = cfg or effective_settings()
     out = dict(payload)
     bank = payload["bank"]
     naics = {r["name"]: r.get("naics", "") for r in bank["full"]["total"]["industry"]}
@@ -302,28 +313,121 @@ def build(payload, rows, as_of, cfg=None, release=None):
             views["prepayment_industry"] = {"reconcile": rec}
         if "benchmark" in rec:
             views["prepayment_benchmark"] = rec["benchmark"]
+    if cfg["benchmark_industry_match"] == "exclude_na" and payload.get("industry_comparison"):
+        ic = payload["industry_comparison"]
+        out["industry_comparison"] = {g: [r for r in rows if not excluded_name(r["name"], cfg)] for g, rows in ic.items()}
+        views["benchmark_industry_comparison"] = {g: [r["name"] for r in rows if excluded_name(r["name"], cfg)]
+                                                  for g, rows in ic.items()}
     if "insights" in cfg["scope"] and payload.get("insights"):
         out["insights"], recs = _insights(payload["insights"], bank, cfg)
         views["insights"] = {"reconcile": recs}
     # loan-level check of the definition: a blank NaicsCode under a named industry would not be excluded
     blank_named = sum(1 for r in rows if not (r.get("NaicsCode") or "").strip()
                       and not excluded_name(r.get(C.F_SECTOR), cfg))
-    out[PAYLOAD_KEY] = {"version": VERSION, "label": LABEL, "settings": copy.deepcopy(cfg),
+    out[PAYLOAD_KEY] = {"version": VERSION, "label": label(cfg), "approved": cfg == APPROVED_SETTINGS,
+                        "settings": copy.deepcopy(cfg), "benchmark_note": M.BENCHMARK_NA_NOTE,
                         "settings_text": settings_text(cfg), "excluded_what": what_text(cfg), "views": views,
                         "blank_code_in_named_industry": blank_named}
     return out
 
 
+# Inventory of every industry view and industry-matched SBA calculation (owner requirement, 8 December 2026), with the
+# approved methodology on and the approved settings. (view, "excludes" / "includes" N/A and missing NAICS, deciding code
+# path). tests/test_methodology_release.py asserts each entry against live and saved payloads.
+INVENTORY = (
+    ("Portfolio Analysis > Industries: bank rows, % of Total Orig. (classified), SBA columns per industry", "excludes",
+     "naics_exclusion.build -> views.industries_tab (dashboard swaps B.full.total.industry)"),
+    ("Lending Activity: industry tables, five largest industries, concentration chart", "excludes",
+     "naics_exclusion.build -> _activity"),
+    ("Executive Portfolio: industry observation", "excludes", "naics_exclusion.build -> _insights"),
+    ("Prepayments: By industry, page's year (last complete year)", "excludes", "naics_exclusion.build -> _prepayment"),
+    ("Prepayments: By industry, any other year (live year-selector endpoint)", "excludes",
+     "app.dashboard_prepayment_industries -> naics_exclusion.industry_year_view"),
+    ("Prepayments: SBA benchmark annual rates and SBA cumulative prepayment by vintage", "excludes",
+     "naics_exclusion.build -> _prepayment (benchmark_industry_match exclude_na; prepayment.add over the release grid)"),
+    ("Benchmark tab: industry comparison table (bank vs SBA, per industry)", "excludes",
+     "naics_exclusion.build (benchmark_industry_match exclude_na)"),
+    ("SBA static pool (Stream C): SBA triangles and SBA loan-age curves", "excludes",
+     "analysis.compute -> naics_exclusion.benchmark_industries -> analysis.benchmark_static_pool"),
+    ("All SBA 7(a) industry-matched benchmark groups (All loans, Standard, Small, Non-CRE, CRE): Benchmark tab, "
+     "Executive scorecard tiles, Vintages SBA column", "includes",
+     "analysis._compute -> bench_data / benchmark.tables (confirmed population, reproduced by the Excel workbook); "
+     "the page says so (BENCHMARK_NA_NOTE)"),
+    ("Bank CRE / Non-CRE groups (Stream D)", "includes",
+     "analysis._extend_cre (bank portfolio groups over all industries, compared with the confirmed SBA groups); "
+     "the page says so"),
+    ("Compare Lenders: benchmark columns and credit charts", "includes",
+     "compare.column from analysis.compute's confirmed benchmark; the page says so"),
+    ("Excel workbook", "includes", "bank_workbook_generator (unchanged)"),
+    ("Audit downloads", "includes", "app._audit_response <- analysis.compute(provisional=False)"),
+    ("Saved analyses: dashboard, saved year endpoint, Executive / Evidence / Claims / Benchmark Intelligence views",
+     "includes", "frozen payload (saved.save stores analysis.compute(provisional=False)); the saved page says so"),
+)
+
+
+def benchmark_industries(names, cfg=None):
+    """The industries of an industry-matched SBA comparison on a live dashboard: the lender's industries, without the
+    excluded ones when the approved methodology is on and benchmark_industry_match is "exclude_na"."""
+    if not M.approved():
+        return list(names)
+    cfg = cfg or effective_settings()
+    if cfg["benchmark_industry_match"] != "exclude_na":
+        return list(names)
+    return [n for n in names if not excluded_name(n, cfg)]
+
+
+def industry_year_view(res, cfg=None):
+    """The Prepayments By-industry table of one selected year (prepayment.industry_year) on a live dashboard: the
+    same rows as the page's default year after the exclusion (approved methodology on), plus the reconciling line."""
+    if not M.approved():
+        return res
+    cfg = cfg or effective_settings()
+    if "prepayment_industry" not in cfg["scope"]:
+        return res
+    gone = [r for r in res["industries"] if excluded_name(r["name"], cfg)]
+    keep = [r for r in res["industries"] if not excluded_name(r["name"], cfg)]
+    y = res["year"]
+    text = (f"Excluded from industry analysis in {y}: {', '.join('N/A (no NAICS code)' if r['name'] == C.NA_SECTOR else (r['name'] or 'missing NAICS') for r in gone)}, "
+            f"estimated opening balance {money_short(sum(r['opening'] for r in gone))}; portfolio totals include it."
+            if gone else f"Excluded from industry analysis in {y}: none (no {what_text(cfg)} with an opening balance).")
+    return dict(res, industries=keep, naics_exclusion={"label": label(cfg), "excluded_industries": [r["name"] for r in gone],
+                                                       "excluded_opening": sum(r["opening"] for r in gone), "text": text})
+
+
+# What build() replaces in a payload, per analysis (bounded): a repeated dashboard request re-applies it without reading
+# the lender's loan rows again (the web process keeps one lender's rows, settings.BANK_CACHE). Holds only the replaced
+# sections, never a copy of the payload.
+_display_cache = OrderedDict()
+_display_lock = threading.Lock()
+DISPLAY_CACHE = 8
+DISPLAY_KEYS = ("activity", "prepayment", "insights", "industry_comparison", PAYLOAD_KEY)
+
+
 def display_payload(period, sel, payload, h):
-    """/dashboard only, switch on: the display copy for a computed (non-empty) payload. Never saved."""
-    if not settings.ENABLE_PENDING_METHODOLOGY or payload.get("empty") or "bank" not in payload:
+    """/dashboard only, approved methodology on: the display copy for a computed (non-empty) payload. Never saved."""
+    if not M.approved() or payload.get("empty") or "bank" not in payload:
         return payload
-    from . import analysis as AN
-    ext, _ = AN.bank_data(period, sel)
-    rows, _ = HZ.select_disclosed(ext["rows"], h)
-    from datetime import date
-    as_of = date.fromisoformat(payload["criteria"]["as_of"])
-    release = None
-    if NAICS_SETTINGS["benchmark_industry_match"] == "exclude_na" and (payload.get("prepayment") or {}).get("benchmark"):
-        release = PP.release_grid(GB.periods()[period], progress=lambda *_: None)
-    return build(payload, rows, as_of, NAICS_SETTINGS, release)
+    cfg = effective_settings()
+    c = payload["criteria"]
+    key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), c["threshold"],
+           HZ.key(h), json.dumps(cfg, sort_keys=True), json.dumps(payload.get("provisional_cre"), default=str))
+    with _display_lock:
+        delta = _display_cache.get(key)
+        if delta is not None:
+            _display_cache.move_to_end(key)
+    if delta is None:
+        from . import analysis as AN
+        ext, _ = AN.bank_data(period, sel)
+        rows, _ = HZ.select_disclosed(ext["rows"], h)
+        from datetime import date
+        as_of = date.fromisoformat(c["as_of"])
+        release = None
+        if cfg["benchmark_industry_match"] == "exclude_na" and (payload.get("prepayment") or {}).get("benchmark"):
+            release = PP.release_grid(GB.periods()[period], progress=lambda *_: None)
+        out = build(payload, rows, as_of, cfg, release)
+        delta = {k: out[k] for k in DISPLAY_KEYS if k in out and out[k] is not payload.get(k)}
+        with _display_lock:
+            _display_cache[key] = delta
+            while len(_display_cache) > DISPLAY_CACHE:
+                _display_cache.popitem(last=False)
+    return dict(payload, **delta)

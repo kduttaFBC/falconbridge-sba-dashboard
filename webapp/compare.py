@@ -147,9 +147,9 @@ def lending_years(payload):
 # Non-CRE / CRE are not offered: FalconBridge's method does not split the bank by loan term, so there is no
 # like-for-like bank population (the dashboard shows those groups for the SBA benchmark only).
 BENCH_GROUPS = (("total", "All loans"), ("above", "Standard"), ("below", "Small"))
-# Stream D (pending client confirmation; only with the pending-methodology flag on): Non-CRE / CRE are offered when
-# every column's payload holds the provisional bank CRE / Non-CRE split (analysis._extend_cre). Saved analyses never
-# hold it, so a saved comparison is unchanged.
+# Stream D (approved at 120 months, 8 December 2026; live comparisons only): Non-CRE / CRE are offered when every
+# column's payload holds the bank CRE / Non-CRE split (analysis._extend_cre). Saved analyses never hold it, so a saved
+# comparison is unchanged.
 CRE_GROUPS = ("noncre", "cre")
 
 
@@ -275,8 +275,8 @@ def vintage_range(years):
 
 
 def loan_age(columns):
-    """Cumulative prepayment / loss by loan age, each lender read unchanged from its own provisional block
-    (column "_loan_age", set only when settings.ENABLE_PENDING_METHODOLOGY is on); None otherwise. One table per
+    """Cumulative prepayment / loss by loan age, each lender read unchanged from its own loan-age block (column
+    "_loan_age", set only while the approved methodology is on: settings.APPROVED_METHODOLOGY); None otherwise. One table per
     measure: rows = age (up to the oldest age any lender shows), columns = lenders; an age a lender has not reached
     is a gap, never zero; an age below that lender's min_vintages shows "suppressed (n vintages)", is not charted and
     is disclosed per lender. Prepayment cells carry the two historical data-quality indicators; loss cells never do."""

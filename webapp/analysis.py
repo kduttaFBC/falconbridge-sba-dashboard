@@ -2,13 +2,17 @@
 the generator's own modules - validation.Group through threshold_analysis.compute for the bank, and benchmark.aggregate /
 benchmark.tables / threshold_analysis.benchmark_view for the SBA benchmark - i.e. the same calculations as the
 workbook generated for the same criteria. This module only selects and arranges the values for display."""
-import copy
+import json
 import threading
 from datetime import date
 from collections import OrderedDict
 
+import logging
+
 from . import benchmark_analysis as BA
 from . import generator_bridge as GB
+from . import methodology as M
+from . import naics_exclusion as NX
 from . import settings
 from . import eligibility as EL
 from . import insights as IN
@@ -20,7 +24,13 @@ from . import static_pool as SP
 B, TA, C, S, DQ, HZ = GB.B, GB.TA, GB.GC, GB.S, GB.DQ, GB.HZ
 _lock = threading.Lock()
 _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), OrderedDict()
-_cre_cache = OrderedDict()          # Stream D: provisional payloads (pending-methodology flag on only)
+# Approved methodology (8 December 2026), live dashboards only. Both caches hold only what the approved sections ADD
+# to a confirmed payload of _result_cache (no copy of the confirmed payload): Stream D's bank CRE / Non-CRE blocks
+# (_apply_cre composes the page payload on each request with shallow copies) and the Stream C SBA static pool section.
+_cre_cache = OrderedDict()
+_bsp_cache = OrderedDict()
+CRE_CACHE, BSP_CACHE = 8, 4
+log = logging.getLogger("fbx.analysis")
 _dq_cache = {}
 _status_map = None
 CALC_VERSION = "dashboard-1.4 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6); 1.4: eligibility and population reconciliation section (disclosure only)
@@ -158,30 +168,52 @@ def _jsonable(m):
 
 
 def cre_months(provisional=None):
-    """Stream D: the CRE term threshold of the provisional bank CRE / Non-CRE split, or None when it is not shown.
-    Shown only with the pending-methodology flag on, and never where provisional=False (saved analyses, audit
-    downloads, loan lists: they keep the confirmed methodology)."""
-    if provisional is False or not settings.ENABLE_PENDING_METHODOLOGY:
+    """Stream D: the CRE term threshold of the bank CRE / Non-CRE split (approved at 120 months, 8 December 2026), or
+    None when it is not shown: kill switch (settings.APPROVED_METHODOLOGY off), or provisional=False (saved analyses,
+    audit downloads, loan lists: they keep the confirmed payload)."""
+    if provisional is False or not M.approved():
         return None
     return settings.CRE_TERM_MONTHS
 
 
 def compute(period, sel, threshold, h=None, provisional=None):
     """Dashboard payload. h = a resolved analysis horizon (horizon()); None = Full available history (no filter).
-    provisional=False: the confirmed methodology only, whatever the pending-methodology flag (saved analyses, audit
-    downloads). With the flag on (and provisional not False) the payload is the confirmed payload plus the provisional
-    bank CRE / Non-CRE split (_extend_cre); with the flag off it is the confirmed payload, unchanged."""
+    provisional=False, or the kill switch (settings.APPROVED_METHODOLOGY off): the confirmed payload itself (saved
+    analyses, audit downloads, loan lists). Otherwise (live dashboards, Compare Lenders) the confirmed payload plus the
+    approved sections: the bank CRE / Non-CRE split at 120 months (_extend_cre) and the SBA static pool section
+    (benchmark_static_pool). The cached confirmed payload is never modified."""
     with _lock:
         h = h or horizon(period)
         key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold) + HZ.key(h)
         base = _lru(_result_cache, key, lambda: _compute(period, sel, threshold, h), 8)
-        if provisional is False:             # integration: no provisional section of any stream (C's key included)
-            return BA.strip(base)
-        months = cre_months(provisional)
-        if months is None or base.get("empty"):
+        if provisional is False or not M.approved() or base.get("empty"):
             return base
-        return _lru(_cre_cache, key + (("cre", months),),
-                    lambda: _extend_cre(base, period, sel, threshold, h, months), 8)
+        p = base
+        months = cre_months(provisional)
+        if months is not None:
+            try:
+                p = _apply_cre(base, _lru(_cre_cache, key + (("cre", months),),
+                                          lambda: _extend_cre(base, period, sel, threshold, h, months), CRE_CACHE))
+            except Exception as e:                             # noqa: BLE001 - shown on the page, never hidden
+                log.exception("bank CRE / Non-CRE split failed")
+                p = dict(base, cre_error=f"{type(e).__name__}: {e}")
+        else:
+            p = dict(base)
+        cfg = NX.effective_settings()          # decision 1: SBA industry comparisons without N/A / missing NAICS
+        na = cfg["benchmark_industry_match"] == "exclude_na"
+        labels = NX.benchmark_industries([r["name"] for r in base["bank"]["full"]["total"]["industry"]], cfg)
+        q4 = M.pending()
+        p[BA.PAYLOAD_KEY] = _lru(_bsp_cache, (period, tuple(labels), bool(h.get("filter")), na, q4,
+                                              json.dumps(_bsp_settings_key(), sort_keys=True, default=str)),
+                                 lambda: benchmark_static_pool(period, labels, h, na, q4), BSP_CACHE)
+        return p
+
+
+def _bsp_settings_key():
+    try:
+        return BA.effective_settings()
+    except ValueError as e:
+        return str(e)
 
 
 def _compute(period, sel, threshold, horz):
@@ -273,8 +305,6 @@ def _compute(period, sel, threshold, horz):
     payload["static_pool"] = static_pool(rows, sector_labels, as_of, payload)
     payload["activity"] = LA.compute(rows, status_map(), as_of)        # Phase 1 lending activity (lending_activity.py)
     payload["prepayment"] = prepayment(period, rows, as_of, horz)       # prepayment analytics (prepayment.py)
-    if settings.ENABLE_PENDING_METHODOLOGY:      # Stream C, PROVISIONAL: never saved or audited (BA.strip)
-        payload[BA.PAYLOAD_KEY] = benchmark_static_pool(period, sector_labels, horz)
     payload["eligibility"] = EL.reconcile(ext, rows, as_of, status_map(), horz, bank["fy2000"]["total"]["total"],
                                           benchmark["total"]["total"], B.totals(bdata), sector_labels)
     payload["source_notes"] = SN.for_bank(period, sel["cert"], payload)
@@ -330,9 +360,10 @@ def _comparison(bank_fy, bench):
     return comparison, industry
 
 
-# ---------------------------------------------------------------- Stream D: provisional bank CRE / Non-CRE split
-CRE_LABEL = ("Provisional \u2014 CRE / Non-CRE for the bank is an extension of FalconBridge's method, pending client "
-             "confirmation")
+# ---------------------------------------------------------------- Stream D: bank CRE / Non-CRE split (approved at 120)
+CRE_LABEL = M.APPROVED_LABEL + ": CRE = loan term over 120 months"
+CRE_BADGE = "Methodology confirmed 8 December 2026"
+CRE_LABEL_EXPLORATORY = (M.EXPLORATORY_LABEL + ": a CRE term threshold other than 120 months is not approved")
 
 
 def cre_names(months):
@@ -345,17 +376,33 @@ def cre_disclosure(months):
             "0-month terms are Non-CRE")
 
 
+CRE_KEYS = ("concentration", "chgoff_by_year", "status", "benchmark", "comparison", "industry_comparison")
+
+
+def _apply_cre(base, d):
+    """The page payload: the confirmed payload with the bank Non-CRE / CRE entries of delta d added or relabelled.
+    Shallow copies only: every confirmed figure is the cached payload's own object, which is never modified."""
+    p = dict(base)
+    p["bank"] = {h: dict(base["bank"][h], **d["bank"].get(h, {})) for h in base["bank"]}
+    for k in CRE_KEYS:
+        p[k] = dict(base[k], **d[k])
+    p["default_line"] = d["default_line"]
+    p["provisional_cre"] = d["provisional_cre"]          # key name kept from the stream (templates, compare)
+    if "insights" in d:
+        p["insights"] = d["insights"]
+    return p
+
+
 def _extend_cre(base, period, sel, threshold, horz, months):
-    """The confirmed payload plus the bank's Non-CRE / CRE groups (TA.compute_term: the same measures, full history
-    and FY2000 onward, under the same analysis horizon) shown against the SBA benchmark's Non-CRE / CRE groups at the
-    same term threshold. Every confirmed figure is copied unchanged; only the Non-CRE / CRE entries are added or
-    relabelled. The SBA groups at 120 months are the confirmed benchmark groups; at 180 months they are regrouped
-    from the same benchmark population (benchmark.aggregate_cre)."""
-    p = copy.deepcopy(base)
+    """What the bank's Non-CRE / CRE groups (TA.compute_term: the same measures, full history and FY2000 onward, under
+    the same analysis horizon) add to the confirmed payload, shown against the SBA benchmark's Non-CRE / CRE groups at
+    the same term threshold: a delta for _apply_cre, never a copy of the confirmed payload. The SBA groups at 120 months
+    are the confirmed benchmark groups; at 180 months (exploratory, pending switch only) they are regrouped from the
+    same benchmark population (benchmark.aggregate_cre)."""
     ext, _ = bank_data(period, sel)
     rows = HZ.select_disclosed(ext["rows"], horz)[0]
-    as_of = date.fromisoformat(p["criteria"]["as_of"])
-    tot = p["bank"]["full"]["total"]
+    as_of = date.fromisoformat(base["criteria"]["as_of"])
+    tot = base["bank"]["full"]["total"]
     years = [r["year"] for r in tot["vintage"]]
     sector_labels = [r["name"] for r in tot["industry"]]
     subprograms = [r["name"] for r in tot["subprogram"]]
@@ -367,8 +414,9 @@ def _extend_cre(base, period, sel, threshold, horz, months):
         tabs = B.tables(bench_cre_data(period, threshold, horz, months), sector_labels, as_of.year)
         bench = TA.benchmark_view(tabs, sector_labels, as_of.year)
         for g in ("total", "above", "below"):                 # the CRE bit is the only difference
-            if _bench_group(bench[g]) != p["benchmark"][g]:
+            if _bench_group(bench[g]) != base["benchmark"][g]:
                 raise RuntimeError(f"benchmark group {g} changed with the CRE term threshold")
+    d = {"bank": {h: {} for h, _ in TA.HISTORIES}, **{k: {} for k in CRE_KEYS}}
     for g, _ in TA.TERM_GROUPS:
         for h, _ in TA.HISTORIES:
             b = _block(res["blocks"], h, g, years, sector_labels, subprograms)
@@ -378,44 +426,49 @@ def _extend_cre(base, period, sel, threshold, horz, months):
                 row["naics"] = naics.get(row["name"], "")
             for row in b["subprogram"]:
                 row["label"] = labels.get(row["name"], row["name"])
-            p["bank"][h][g] = b
-        b = p["bank"]["full"][g]
+            d["bank"][h][g] = b
+        b = d["bank"]["full"][g]
         o = b["total"]["orig"]
         shares = sorted((r["share"] for r in b["industry"] if r["share"] != "n/a"), reverse=True)
-        p["concentration"][g] = {"industries": sum(1 for r in b["industry"] if r["loans"]),
+        d["concentration"][g] = {"industries": sum(1 for r in b["industry"] if r["loans"]),
                                  "top1": sum(shares[:1]) if o else "n/a", "top5": sum(shares[:5]) if o else "n/a",
                                  "top10": sum(shares[:10]) if o else "n/a"}
-        p["chgoff_by_year"][g], p["status"][g] = chg[g], status[g]
-        if months != C.BENCHMARK_CRE_MIN_TERM:
-            p["benchmark"][g] = _bench_group(bench[g])
-        p["benchmark"][g]["name"] = names[g]
-        p["comparison"][g], p["industry_comparison"][g] = _comparison(p["bank"]["fy2000"][g], p["benchmark"][g])
-    for d in p["default_line"]:
-        g = d["group"]
+        d["chgoff_by_year"][g], d["status"][g] = chg[g], status[g]
+        bg = _bench_group(bench[g]) if months != C.BENCHMARK_CRE_MIN_TERM else dict(base["benchmark"][g])
+        bg["name"] = names[g]
+        d["benchmark"][g] = bg
+        d["comparison"][g], d["industry_comparison"][g] = _comparison(d["bank"]["fy2000"][g], bg)
+    line = []
+    for x in base["default_line"]:
+        g = x["group"]
         if g in names:
-            sb, bk = p["benchmark"][g]["total"], p["bank"]["fy2000"][g]["total"]
-            d.update(name=names[g], sba_loans=sb["loans"], sba_cum_def=sb["cum_def"], bank_loans=bk["loans"],
+            sb, bk = d["benchmark"][g]["total"], d["bank"]["fy2000"][g]["total"]
+            x = dict(x, name=names[g], sba_loans=sb["loans"], sba_cum_def=sb["cum_def"], bank_loans=bk["loans"],
                      bank_cum_def=bk["cum_def"], diff=_diff(bk["cum_def"], sb["cum_def"]) if bk["loans"] else "n/a",
                      provisional=True)
+        line.append(x)
+    d["default_line"] = line
     y = B.cre_years(months)
-    p["provisional_cre"] = {
-        "term_months": months, "years": y, "label": CRE_LABEL, "disclosure": cre_disclosure(months), "names": names,
+    ok = months == settings.CRE_TERM_APPROVED
+    d["provisional_cre"] = {
+        "term_months": months, "years": y, "approved": ok, "label": CRE_LABEL if ok else CRE_LABEL_EXPLORATORY,
+        "badge": CRE_BADGE if ok else "Provisional", "disclosure": cre_disclosure(months), "names": names,
         "benchmark_note": (f"The SBA benchmark's Non-CRE / CRE groups use the same {months}-month threshold here, "
                            "regrouped from the same benchmark population; the Excel workbook, audit downloads and saved "
                            "analyses keep FalconBridge's 120-month benchmark groups and no bank split."
-                           if months != C.BENCHMARK_CRE_MIN_TERM else
+                           if not ok else
                            "The SBA benchmark's Non-CRE / CRE groups are FalconBridge's own (TermInMonths > 120). The "
                            "Excel workbook, audit downloads and saved analyses contain no bank split."),
         "defaults_basis": "Bank defaults: LoanStatus CHGOFF (as in the bank headline); SBA benchmark: ChargeOffDate "
                           "present (FalconBridge's benchmark definition)."}
-    p["insights"] = IN.build(p)
-    return p
+    d["insights"] = IN.build(_apply_cre(base, d))
+    return d
 
 
 def saved_payload(payload):
-    """What a saved analysis stores: never the provisional bank CRE / Non-CRE figures (Stream D)."""
+    """What a saved analysis stores: never the bank CRE / Non-CRE figures (Stream D) or any other live-only section."""
     if "provisional_cre" in payload:
-        raise ValueError("a provisional payload must not be saved; compute it with provisional=False")
+        raise ValueError("a live-only payload (provisional_cre) must not be saved; compute it with provisional=False")
     return payload
 
 
@@ -431,15 +484,17 @@ def prepayment(period, rows, as_of, horz):
     return PP.panel(rows, as_of, PP.release_grid(GB.periods()[period], progress=lambda *_: None))
 
 
-def benchmark_static_pool(period, sector_labels, horz):
-    """PROVISIONAL SBA benchmark static pool section (benchmark_analysis.py; methodology pending client confirmation):
-    SBA triangles, liquidation / charge-off / loss severity by vintage and pooled loan-age curves from the release grid
-    (its release cache). The grid has no approval-date dimension: under a filtering horizon it is shown for Full
-    history only, with a note (as the prepayment benchmark, U-7). A failure is reported in the section, never hidden."""
+def benchmark_static_pool(period, industries, horz, na_excluded=False, q4=False):
+    """SBA benchmark static pool section (benchmark_analysis.py; approved 8 December 2026, Q-4 table pending only):
+    SBA triangles and pooled loan-age curves from the release grid (its release cache) for the given industries (the
+    lender's, N/A excluded on live dashboards). The grid has no approval-date dimension: under a filtering horizon it is
+    shown for Full history only, with a note (as the prepayment benchmark, U-7). A failure is reported in the section,
+    never hidden."""
     try:
-        return BA.build(GB.periods()[period], sector_labels, horizon_filtered=bool(horz.get("filter")))
+        return BA.build(GB.periods()[period], industries, horizon_filtered=bool(horz.get("filter")),
+                        na_excluded=na_excluded, q4=q4)
     except Exception as e:                                     # noqa: BLE001 - shown on the panel
-        return {"provisional": True, "label": BA.LABEL, "error": f"{type(e).__name__}: {e}"}
+        return {"provisional": False, "label": BA.LABEL, "error": f"{type(e).__name__}: {e}"}
 
 
 def prepayment_industry_year(period, sel, horz, year, as_of=None):

@@ -72,17 +72,21 @@ def basis(payload, selection=None):
     }
 
 
-# Display-only blocks that are never part of a client record: "loan_age" is provisional methodology pending client
-# confirmation (settings.ENABLE_PENDING_METHODOLOGY). The saving route stores AN.compute's payload, which never has it;
-# this guards any other caller.
+# Display-only blocks that are never part of a client record in this release: "loan_age" (approved 8 December 2026,
+# derived on display from the stored static pool). The saving route stores AN.compute(provisional=False)'s payload,
+# which never has it; this guards any other caller. Saved records keep exactly the e2da3f8 payload (no new keys).
 NOT_SAVED = ("loan_age",)
+# Live-only display copies: refused outright (a caller passing one has the wrong payload, not one to clean up).
+REFUSED = ("provisional_naics", "provisional_cre")
 
 
 def save(owner, payload, job_id, view, selection=None):
-    if "provisional_naics" in payload:      # R-5 provisional display copy (pending client confirmation): never saved
-        raise ValueError("a provisional payload (provisional_naics) must not be saved; save the AN.compute payload")
+    bad = [k for k in REFUSED if k in payload]
+    if bad:                                  # R-5 / Stream D live display copies: never saved
+        raise ValueError(f"a live-dashboard payload ({', '.join(bad)}) must not be saved; save the "
+                         "AN.compute(..., provisional=False) payload")
     payload = {k: v for k, v in payload.items() if k not in NOT_SAVED}
-    payload = BA.strip(payload)              # provisional methodology is never stored in a client record
+    payload = BA.strip(payload)              # the SBA static pool section is never stored in a client record
     a = {"id": uuid.uuid4().hex, "owner": owner, "created": datetime.now().isoformat(timespec="seconds"),
          "schema": SCHEMA, "criteria": payload["criteria"], "view": view, "job_id": job_id,
          "basis": basis(payload, selection), "payload": payload}

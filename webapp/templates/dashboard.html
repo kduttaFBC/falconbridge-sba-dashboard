@@ -52,7 +52,8 @@
   <div class="actions">{{ report_actions() }}{% if not frozen and not horizon_error %}<a class="button" href="/compare?{{ ({'period': c.period, 'threshold': c.threshold, 'l': c.bank_state ~ '|' ~ (c.cert or '') ~ '|' ~ c.bank_name} | urlencode) ~ (('&' ~ ({'horizon': hz.kind} | urlencode) ~ ('&' ~ ({'hstart': hz.start, 'hend': hz.end} | urlencode) if hz.kind == 'custom' else '&hpin=' ~ hz.start ~ '..' ~ hz.end)) if hzf else '') }}">Compare with other lenders</a>{% endif %}<a class="button" href="/">New analysis</a></div>
 </section>
 {% if saved %}{% set sb = saved.basis %}<p class="note-saved">Saved analysis &middot; {{ saved.created }} &middot; figures frozen as saved &middot;
-  Excel workbook generated for the same criteria{% if saved.job %}: {{ saved.job.status }}{% endif %}.</p>
+  Excel workbook generated for the same criteria{% if saved.job %}: {{ saved.job.status }}{% endif %}.</p>{% if saved.methodology_note %}
+<p class="fine" id="saved-methodology">{{ saved.methodology_note }}</p>{% endif %}
 <details class="saved-basis" id="saved-basis"><summary>Saved analysis basis: SBA FOIA release {{ sb.release.as_of }} &middot;
   {% if sb.horizon.filter %}{{ sb.horizon.label }}, loans approved {{ sb.horizon.start }} to {{ sb.horizon.end }}{% else %}{{ sb.horizon.label }}{% endif %}
   &middot; threshold ${{ "{:,}".format(sb.threshold) }}{% if saved.version_changes %} &middot; <strong>saved with earlier versions</strong>{% endif %}</summary>
@@ -166,7 +167,9 @@
     <p class="fine provisional" id="cre-note"><strong>{{ cre.label }}.</strong>
       {{ cre.disclosure }}. {{ cre.defaults_basis }} {{ cre.benchmark_note }}</p>{% else %}    <p class="fine">Bank rates for Standard and Small use the bank threshold split, an enhancement beyond FalconBridge's
       original workbook. The bank is not split by loan term in FalconBridge's method, so Non-CRE and CRE show the SBA
-      benchmark only.</p>{% endif %}
+      benchmark only.</p>{% endif %}{% if payload.cre_error %}
+    <p class="limit" id="cre-error">Bank CRE / Non-CRE split not available: {{ payload.cre_error }}</p>{% endif %}{% if payload.provisional_naics %}
+    <p class="fine" id="nx-bench-pop">{{ payload.provisional_naics.benchmark_note }}</p>{% endif %}
   </section>
   <p class="fine sec-note">Securitization data (FalconBridge loan tape: unguaranteed balances, WALA, credit and SBSS scores) is
     not available from SBA FOIA data and is not shown. SBA benchmark: PRELIMINARY.</p>
@@ -185,7 +188,7 @@
       <span class="muted">vintage = year of first disbursement &middot; bank vs All SBA 7(a)</span></div>
       <div class="cv"><canvas id="c-vint"></canvas></div></section>
     <div class="limit" id="v-limit" hidden></div>
-    <section class="card"><div id="t-vint"></div><p class="fine" id="v-note"></p></section>
+    <section class="card"><div id="t-vint"></div><p class="fine" id="v-note"></p>{% if payload.provisional_naics %}<p class="fine" id="nx-bench-pop-v">{{ payload.provisional_naics.benchmark_note }}</p>{% endif %}</section>
   </div>
   <div class="sub" id="sub-industries">
     <section class="card" id="i-chart-card"><div class="sec-head"><h2>Industry exposure</h2>
@@ -247,7 +250,7 @@
     </section>{% if payload.loan_age %}
     <section class="card" id="la-card"><style>#la-card .tag-s.la-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; }</style><div class="sec-head"><h2>Cumulative by loan age (all vintages pooled)</h2>
       <span class="badge" id="la-provisional">{{ payload.loan_age.label }}</span></div>
-      <p class="fine">Bank only &middot; % of the contributing vintages' original gross amount &middot; x: years since first disbursement (0 = year of first disbursement). Not part of saved analyses, audit downloads or the Excel workbook.</p>
+      <p class="fine">Bank only &middot; % of the contributing vintages' original gross amount &middot; x: years since first disbursement (0 = year of first disbursement). {% if saved %}Derived on opening from this saved analysis's frozen static pool; not stored in the saved record.{% else %}Not part of saved analyses, audit downloads or the Excel workbook.{% endif %}</p>
       <p class="warn" id="la-suppressed" hidden></p>
       <div id="la-body">
       <div class="grid2">
@@ -270,7 +273,8 @@
 
 <!-- ============================================================ Benchmark Analysis -->
 <div class="tab" id="tab-benchmark">
-  <p class="basis" id="basis"></p>
+  <p class="basis" id="basis"></p>{% if payload.provisional_naics %}
+  <p class="fine" id="nx-bench-pop-b">{{ payload.provisional_naics.benchmark_note }}</p>{% endif %}
   <div class="limit" id="b-limit" hidden></div>
   <div id="b-body">
     <section class="card"><div class="sec-head"><h2>% Cum. Defaulted: bank vs SBA benchmark groups</h2>
@@ -278,7 +282,7 @@
     <section class="card"><div class="sec-head"><h2>% Cum. Defaulted by vintage</h2>
       <div class="seg small" id="bgsel"><button type="button" data-g="total">All SBA 7(a)</button><button type="button" data-g="above">Standard</button><button type="button" data-g="below">Small</button>{% if cre %}<button type="button" data-g="noncre">{{ cre.names.noncre }}</button><button type="button" data-g="cre">{{ cre.names.cre }}</button>{% endif %}</div></div>
       <div class="cv" id="b-chart-wrap"><canvas id="c-bvint"></canvas></div><p class="fine" id="b-chart-note"></p></section>
-    <section class="card"><div class="sec-head"><h2>Industry comparison</h2><span class="muted" id="bi-sub"></span></div><div id="t-bind"></div></section>
+    <section class="card"><div class="sec-head"><h2>Industry comparison</h2><span class="muted" id="bi-sub"></span></div><div id="t-bind"></div>{% if payload.provisional_naics and payload.provisional_naics.views.benchmark_industry_comparison is defined %}{% with nx = payload.provisional_naics %}<div class="limit nx-note" id="nx-bind"><strong>{{ nx.label }}.</strong> Industries with {{ nx.excluded_what }} are not compared with the SBA benchmark{% if nx.views.benchmark_industry_comparison.total %} (left out: {{ nx.views.benchmark_industry_comparison.total|join(", ") }}){% endif %}. {{ nx.benchmark_note }}</div>{% endwith %}{% endif %}</section>
   </div>
   <details class="card"><summary><h2 class="inline-h">Detailed benchmark measures</h2> <span class="muted">All SBA 7(a), Standard, Small, Non-CRE, CRE</span></summary>
     <div id="t-bdetail"></div><p class="fine" id="bd-note"></p></details>
@@ -288,25 +292,25 @@
       original portfolio measures are on the Executive Portfolio screen. Workbook sheet: Threshold_Analysis.</p>
     <div class="seg small" id="hsel"><button type="button" data-h="full">{{ "Selected period" if hzf else "Full history" }}</button><button type="button" data-h="fy2000">{{ "Selected period, FY2000 onward" if hzf else "FY2000 onward" }}</button></div>
     <div id="t-split"></div></details>{% if cre %}
-  <details class="card enh" id="cre-split"><summary><h2 class="inline-h">Bank loan term split</h2> <span class="badge">Provisional</span></summary>
+  <details class="card enh" id="cre-split"><summary><h2 class="inline-h">Bank loan term split</h2> <span class="badge">{{ cre.badge }}</span></summary>
     <p class="fine"><strong>{{ cre.label }}.</strong> {{ cre.disclosure }}. Non-CRE + CRE = all loans for every count and
       amount. Not in the Excel workbook, the audit downloads or saved analyses.</p>
     <div id="t-cresplit"></div></details>{% endif %}{% if payload.benchmark_static_pool %}
   <style>#bsp-card .bsp-block { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; } #bsp-card .bsp-block h3 { margin: 4px 0 6px; } #bsp-card .tag-w { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #bsp-card .tag-i { color: var(--accent); border-color: var(--accent); }</style>
-  <details class="card enh" id="bsp-card"><summary><h2 class="inline-h">SBA static pool (provisional)</h2> <span class="badge">Provisional &mdash; methodology pending client confirmation</span>
+  <details class="card enh" id="bsp-card"><summary><h2 class="inline-h">SBA static pool</h2> <span class="badge">{{ payload.benchmark_static_pool.label }}</span>
     <span class="muted">SBA benchmark triangles, loan age, liquidation and charge-offs</span></summary>
     <p class="limit" id="bsp-error" hidden></p>
     <div id="bsp-body">
     <p class="fine" id="bsp-basis"></p>
     <p class="limit" id="bsp-horizon" hidden></p>
-    <section class="bsp-block" id="bsp-tri"><h3>Triangle tables <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+    <section class="bsp-block" id="bsp-tri"><h3>Triangle tables <span class="badge">{{ payload.benchmark_static_pool.label }}</span></h3>
       <p class="fine bsp-settings"></p>
       <span class="seg small" id="bsp-unit"><button type="button" data-bu="pct">% of vintage original amount</button><button type="button" data-bu="mm">$ millions</button></span>
       <p class="fine" id="bsp-t-note"></p>
       <details open><summary><strong>SBA paid in full by vintage and paid-in-full year</strong></summary><div class="tscroll" id="t-bsp-pif"></div></details>
       <details><summary><strong>SBA gross charge-offs by vintage and charge-off year</strong></summary><div class="tscroll" id="t-bsp-co"></div></details>
     </section>
-    <section class="bsp-block" id="bsp-age"><h3>Loan age analysis <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+    <section class="bsp-block" id="bsp-age"><h3>Loan age analysis <span class="badge">{{ payload.benchmark_static_pool.label }}</span></h3>
       <p class="fine bsp-settings"></p>
       <div class="grid2">
         <figure class="chart"><figcaption>SBA cumulative prepayment % by loan age <span>x: years since first disbursement</span></figcaption><div class="cv"><canvas id="c-bsp-pif"></canvas></div></figure>
@@ -315,12 +319,13 @@
       <ul class="facts-list caveat" id="bsp-age-notes"></ul>
       <div class="tscroll" id="t-bsp-age"></div>
     </section>
-    <section class="bsp-block" id="bsp-liq"><h3>Liquidation and charge-off analysis by vintage <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+{% if payload.benchmark_static_pool.by_vintage is defined %}    <section class="bsp-block" id="bsp-liq"><h3>Liquidation and charge-off analysis by vintage <span class="badge">{{ payload.benchmark_static_pool.q4.label }}</span></h3>
       <p class="fine bsp-settings"></p>
       <ul class="facts-list sp-defs" id="bsp-liq-defs"></ul>
       <div class="tscroll" id="t-bsp-liq"></div>
     </section>
-    <section class="bsp-block" id="bsp-pp"><h3>SBA prepayment <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+{% endif %}
+    <section class="bsp-block" id="bsp-pp"><h3>SBA prepayment <span class="badge">{{ payload.benchmark_static_pool.label }}</span></h3>
       <p class="fine bsp-settings"></p>
       <p class="fine" id="bsp-pp-text"></p>
     </section>
@@ -529,7 +534,7 @@
         : '<div class="t-bank muted">Bank: no matching loans</div>';
       const d = isNum(x.diff) ? `<div class="t-diff">${pp(x.diff)} ${dir(x.diff)}</div>` : "";
       return `<div class="tile"><div class="t-name">${esc(x.name)}</div><div class="t-val">${x.sba_loans ? pct(x.sba_cum_def) : "n/a"}</div>
-        <div class="muted small">SBA, ${int(x.sba_loans)} loans</div>${bank}${d}{% if cre %}${x.provisional ? '<div class="t-prov muted small">Provisional (term proxy)</div>' : ""}{% endif %}</div>`;
+        <div class="muted small">SBA, ${int(x.sba_loans)} loans</div>${bank}${d}{% if cre %}${x.provisional ? '<div class="t-prov muted small">{{ "Term proxy" if cre.approved else "Provisional (term proxy)" }}</div>' : ""}{% endif %}</div>`;
     }).join("");
   }
 
@@ -709,7 +714,8 @@
         BI ? `<strong>Comparison basis:</strong> bank and SBA use the same calculations for the same calendar year. This differs from the Benchmark tab, which compares loans approved FY2000 onward.`
           : `<strong>Comparison basis:</strong> bank figures only (no SBA comparison for this selection).`]
         .concat(res.pif_dates_caveat ? ["The SBA data has no paid-in-full dates before 2005, so paid-in-full rates for this year are not meaningful and its opening balances are overstated."] : [])
-        .concat(res.source ? [`<span class="muted">${esc(res.source)}.</span>`] : []);
+{% if payload.provisional_naics %}        .concat(res.naics_exclusion ? [`<strong>${esc(res.naics_exclusion.label)}.</strong> ${esc(res.naics_exclusion.text)}`] : [])
+{% endif %}        .concat(res.source ? [`<span class="muted">${esc(res.source)}.</span>`] : []);
       document.getElementById("pp-ind-basis").innerHTML = basis.map((t) => `<li>${t}</li>`).join("");
       document.getElementById("t-pp-ind").innerHTML = res.industries.length ? table(["Industry", "Est. opening balance", "Paid-in-full rate", "Liquidation rate", "Loss severity"]
         .concat(BI ? ["SBA paid-in-full rate", "SBA liquidation rate", "SBA loss severity"] : []),
@@ -812,7 +818,7 @@
       `Vintages with no loans and the empty columns before ${first} are omitted. "–" = zero in the workbook. Charge-off % cells before the vintage year are blank, as in the workbook.` +
       Object.entries(gap).map(([y, c]) => ` ‡ ${yl(+y)} Charge-offs ($mm): calculated by the same annual sum as every other row (SUM of the year columns); the corresponding cell (${c}) has no formula in FalconBridge's original workbook.`).join("") + pyNote();
   }
-{% if payload.loan_age %}  // pending methodology (FBX_ENABLE_PENDING_METHODOLOGY): pooled cumulative prepayment / loss by loan age, provisional
+{% if payload.loan_age %}  // approved methodology (8 December 2026): pooled cumulative prepayment / loss by loan age
   function loanAge() {
     const LG = P.loan_age, F_ = LG.flags, ML = LG.settings.min_loans, IND = LG.indicators;
     const idx = LG.curves.ages.map((_, i) => i).filter((i) => !F_[i].suppressed);       // suppressed ages: kept, not shown
@@ -1031,7 +1037,7 @@
   }
 
   // ------------------------------------------------------------ navigation{% if payload.provisional_naics %}
-  // R-5, PROVISIONAL (pending-methodology switch on only): industry tables without N/A / missing NAICS. The rows come
+  // R-5 (approved 8 December 2026; live dashboards): industry tables without N/A / missing NAICS. The rows come
   // from the server (webapp/naics_exclusion.py); they stand in for B.full.total.industry while a scoped view renders.
   const NXV = P.provisional_naics.views;
   const nxSwap = (rows, flag, f) => function () {
@@ -1056,7 +1062,7 @@
   document.querySelectorAll("#bgsel button").forEach((b) => b.addEventListener("click", () => { bg = b.dataset.g; benchmark(); }));
   document.querySelectorAll("#hsel button").forEach((b) => b.addEventListener("click", () => { hist = b.dataset.h; benchmark(); }));
   document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));{% if payload.benchmark_static_pool %}
-  // ------------------------------------------------------------ SBA static pool (PROVISIONAL; benchmark_analysis.py)
+  // ------------------------------------------------------------ SBA static pool (approved 8 December 2026; Q-4 table pending only; benchmark_analysis.py)
   const BSPD = P.benchmark_static_pool;
   let bspUnit = "pct";
   function bspPanel() {
@@ -1064,14 +1070,15 @@
     if (BSPD.error) { err.hidden = false; body.hidden = true; err.textContent = "SBA static pool not available: " + BSPD.error; return; }
     const Q = BSPD, ST = Q.settings_text, PO = Q.population, F = Q.pif_dates_from;
     const popLine = `Benchmark population: ${int(PO.loans)} SBA 7(a) loans (${money(PO.orig_mm * 1e6)} original gross amount, vintages ${Q.years[0]}–${yl(Q.last_observed_year)}) in ${int(PO.industries)} ` +
-      `${PO.kind === "industry_matched" ? "industries (the bank's industries)" : "industries (all SBA)"}.`;
+      `${PO.kind === "industry_matched" ? (PO.na_excluded ? "industries (the bank's industries other than N/A and missing NAICS)" : "industries (the bank's industries)") : "industries (all SBA)"}.`;
     document.getElementById("bsp-basis").innerHTML = esc(popLine) +
       (PO.industries_missing.length ? ` ${int(PO.industries_missing.length)} of the bank's industries have no SBA loan in the release.` : "") +
       (PO.date_exception_loans ? ` ${int(PO.date_exception_loans)} loan(s) first disbursed after ${esc(Q.as_of)} are date exceptions and are in no row.` : "") +
       ` Release as of ${esc(Q.as_of)}. Calculation: ${esc(Q.version)}.`;
     const hz = document.getElementById("bsp-horizon");
     hz.hidden = !Q.horizon_note; hz.textContent = Q.horizon_note || "";
-    const sets = `<strong>Settings in effect</strong> (open client questions; not final): population: ${esc(ST.population)}; liquidation measure: ${esc(ST.liquidation)}; loan-age pooling: ${esc(ST.pooling)}. ${esc(popLine)}`;
+    const sets = `<strong>${esc(Q.label)}.</strong> Settings: population: ${esc(ST.population)}; loan-age pooling (the same settings as the bank's loan-age section): ${esc(ST.pooling)}` +
+      (ST.liquidation ? ` <strong>${esc(Q.q4.label)}:</strong> liquidation measure: ${esc(ST.liquidation)} (open client question Q-4).` : "") + ` ${esc(popLine)}`;
     document.querySelectorAll("#bsp-card .bsp-settings").forEach((p) => p.innerHTML = sets);
     // Triangle tables: the layout of the bank's Workbook tables (Portfolio Analysis > Static pool), newest vintage first
     const V = Q.triangle, first = Math.min(...V.map((v) => v.year)), yrs = Q.years.filter((y) => y >= first), off = Q.years.indexOf(first);
@@ -1091,15 +1098,13 @@
       `so for vintages before ${F} (tagged) the cumulative total is preserved but the timing of payoffs before ${F} is not reliable.` + pyNote();
     // Loan age analysis: loan_age.pooled_curves on the SBA triangle; ages below the minimum vintage count are kept in
     // the payload (suppressed) but neither drawn nor tabulated
-    const LA_ = Q.loan_age, IND = LA_.indicators, A = LA_.ages.filter((a) => !a.suppressed), ks = A.map((a) => a.age);
-    const HID = LA_.ages.filter((a) => a.suppressed).map((a) => a.age);
-    const spans = HID.reduce((acc, k) => { const l = acc[acc.length - 1]; if (l && l[1] === k - 1) l[1] = k; else acc.push([k, k]); return acc; }, [])
-      .map(([a, b]) => a === b ? String(a) : `${a}–${b}`);
-    const caveat = (x) => { const s = x.text.startsWith(x.label) ? x.text.slice(x.label.length).replace(/^\s*\([^)]*\):\s*/, "") : x.text; return s.charAt(0).toUpperCase() + s.slice(1); };   // tag already names it
-    const tagI = (a) => a.includes_pre_2005_vintages ? `<span class="tag-s tag-i" title="${esc(IND.includes_pre_2005_vintages.text)}">${esc(IND.includes_pre_2005_vintages.label)}</span>` : "";
-    const tagW = (a) => a.payoffs_dated_2005_understated ? ` <span class="tag-s tag-w" title="${esc(IND.payoffs_dated_2005_understated.text)}">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span>` : "";
-    const base = (a) => `${int(a.n_vintages)} vintages · ${int(a.loans)} loans` + (a.below_min_loans ? " · small sample" : "");
-    const extP = A.map((a) => base(a) + (a.includes_pre_2005_vintages ? " · " + IND.includes_pre_2005_vintages.label : "") + (a.payoffs_dated_2005_understated ? " · " + IND.payoffs_dated_2005_understated.label : ""));
+    const LG = Q.loan_age, LC = LG.curves, IND = LG.indicators, ST_ = LG.settings;
+    const idx = LC.ages.map((_, i) => i).filter((i) => !LG.flags[i].suppressed);       // suppressed: kept, not shown
+    const A = idx.map((i) => LC.ages[i]), FL = idx.map((i) => LG.flags[i]), ks = A.map((a) => a.age);
+    const tagW = (f) => f.pif_dated_2005 ? `<span class="tag-s tag-w" title="${esc(IND.pif_dated_2005.text)}">⚠ ${esc(IND.pif_dated_2005.label)}</span>` : "";
+    const tagI = (f) => f.pre_pif_vintages ? `<span class="tag-s tag-i" title="${esc(IND.pre_pif_vintages.text)}">${esc(IND.pre_pif_vintages.label)}</span>` : "";
+    const base = (a, i) => `${int(a.n_vintages)} vintages · ${int(a.loans)} loans` + (FL[i].small_sample ? " · small sample" : "");
+    const extP = A.map((a, i) => base(a, i) + (FL[i].pif_dated_2005 ? " · " + IND.pif_dated_2005.label : "") + (FL[i].pre_pif_vintages ? " · " + IND.pre_pif_vintages.label : ""));
     const opt = {fmt: pct, options: {scales: {x: {grid: {display: false}, title: {display: true, text: "Loan age (years since first disbursement)", color: MUTED}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true}},
       y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}};
     if (document.getElementById("bsp-card").open) {
@@ -1107,22 +1112,22 @@
       chart("c-bsp-co", "line", ks, [line("SBA cumulative loss", A.map((a) => num(a.loss_pct)), GREY, false, A.map(base))], opt);
     }
     document.getElementById("bsp-age-notes").innerHTML = [
-      esc(`Age k = years since the calendar year of first disbursement (0 = that year). At age k a vintage contributes if it has been observed through year vintage + k (last ${LA_.include_partial ? "observed" : "complete"} year: ${yl(LA_.last_complete_year)}), so the oldest ages rest on the oldest vintages only.`),
-      esc(LA_.method === "weighted_observed" ? "Value at age k = cumulative $ of the contributing vintages through their age k ÷ their original $ (dollar-weighted)." : "Value at age k = unweighted mean of the contributing vintages' own cumulative % at age k."),
+      esc(`Age k = years since the calendar year of first disbursement (0 = that year). At age k a vintage contributes if it has been observed through year vintage + k (last ${LC.include_partial ? "observed" : "complete"} year: ${yl(LC.last_complete_year)}), so the oldest ages rest on the oldest vintages only.`),
+      esc(LC.method === "weighted_observed" ? "Value at age k = cumulative $ of the contributing vintages through their age k ÷ their original $ (dollar-weighted)." : "Value at age k = unweighted mean of the contributing vintages' own cumulative % at age k."),
       esc("Prepayment: original amount of loans paid in full; loss: gross charge-off amount (no recoveries in the FOIA data). Original gross amounts, not current balances."),
-      `<span class="tag-s tag-i">${esc(IND.includes_pre_2005_vintages.label)}</span> ${esc(caveat(IND.includes_pre_2005_vintages))}`,
-      `<span class="tag-s tag-w">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span> ${esc(caveat(IND.payoffs_dated_2005_understated))}`,
-      esc(`Ages with fewer than ${int(LA_.min_loans)} contributing loans are tagged "small sample" (shown, not dropped).`),
-      ...(HID.length ? [esc(`Age${HID.length > 1 ? "s" : ""} ${spans.join(", ")} not shown: fewer than ${int(LA_.min_vintages)} contributing vintages (setting). The figures are calculated and retained.`)] : []),
+      `<span class="tag-s tag-w">⚠ ${esc(IND.pif_dated_2005.label)}</span> (prepayment only): ${esc(IND.pif_dated_2005.text)}`,
+      `<span class="tag-s tag-i">${esc(IND.pre_pif_vintages.label)}</span> (prepayment only, informational): ${esc(IND.pre_pif_vintages.text)}`,
+      esc(`Ages with fewer than ${int(ST_.min_loans)} contributing loans are tagged "small sample" (shown, not dropped).`),
+      ...(LG.suppression_text ? [esc(LG.suppression_text)] : []),
     ].map((x) => `<li${x.includes("not shown: fewer than") ? ' id="bsp-suppressed"' : ""}>${x}</li>`).join("");
     const rng = (a) => a.vintages.length ? `${a.vintages[0]}–${yl(a.vintages[a.vintages.length - 1])}` : "–";
     document.getElementById("t-bsp-age").innerHTML = table(["Age (years)", "Contributing vintages", "Vintage range", "Eligible loans", "Original ($mm)", "Prepaid ($mm)", "Cumulative prepayment", "Prepayment indicators", "Gross charge-offs ($mm)", "Cumulative loss", "Flags"],
-      A.map((a) => ({cells: [String(a.age), int(a.n_vintages), rng(a), int(a.loans), a.orig_mm.toFixed(3), a.prepay_num_mm.toFixed(3), pct(a.prepay_pct),
-        tagI(a) + tagW(a), a.loss_num_mm.toFixed(3), pct(a.loss_pct), a.below_min_loans ? '<span class="tag-s">small sample</span>' : ""]})), "sp");
-    // Liquidation and charge-off analysis by vintage
+      A.map((a, i) => ({cells: [String(a.age), int(a.n_vintages), rng(a), int(a.loans), a.orig_mm.toFixed(3), a.prepay_num_mm.toFixed(3), pct(a.prepay_pct),
+        [tagW(FL[i]), tagI(FL[i])].filter(Boolean).join(" ") || "–", a.loss_num_mm.toFixed(3), pct(a.loss_pct), FL[i].small_sample ? '<span class="tag-s">small sample</span>' : "–"]})), "sp");
+{% if payload.benchmark_static_pool.by_vintage is defined %}    // Liquidation and charge-off analysis by vintage
     const BV = Q.by_vintage;
     document.getElementById("bsp-liq-defs").innerHTML = [
-      `<strong>Liquidation %</strong>: ${esc(ST.liquidation)} (setting; open client question).`,
+      `<strong>Liquidation %</strong>: ${esc(ST.liquidation)} (setting; open client question Q-4).`,
       "<strong>Gross charge-off %</strong>: gross charge-off amount ÷ the vintage's original gross amount (the workbook's loss measure; equals the Cumulative Charge-off column above).",
       "<strong>Loss severity</strong>: gross charge-off amount ÷ original gross amount of the vintage's charged-off loans.",
       `Charge-offs dated after ${esc(Q.as_of)} are date exceptions and are not counted.`,
@@ -1130,7 +1135,7 @@
     document.getElementById("t-bsp-liq").innerHTML = table(["Vintage", "# of Loans", "Orig ($mm)", "Charged off (#)", "Charged off, orig. ($mm)", "Gross charge-offs ($mm)", "Liquidation %", "Gross charge-off %", "Loss severity"],
       BV.map((r) => ({cells: [esc(yl(r.year)) + (r.orig_n < 10 ? ' <span class="tag-s">small sample</span>' : ""), int(r.orig_n), r.orig_mm.toFixed(3), int(r.co_n), r.co_orig_mm.toFixed(3), r.co_mm.toFixed(3),
         pct(r.liq_pct), pct(r.co_pct), r.severity === null ? "n/a" : pct(r.severity)]})), "sp");
-    document.getElementById("bsp-pp-text").innerHTML = "SBA annual paid-in-full and liquidation rates (industry-matched benchmark, Full history) and SBA cumulative prepayment for the bank's vintages are shown in " +
+{% endif %}    document.getElementById("bsp-pp-text").innerHTML = "SBA annual paid-in-full and liquidation rates (industry-matched benchmark, Full history) and SBA cumulative prepayment for the bank's vintages are shown in " +
       '<a href="#" id="bsp-pp-link">Portfolio Analysis › Prepayments, liquidations and loss severity</a> and are not repeated here. ' +
       `SBA cumulative prepayment for every vintage of this population is the "Cumulative PIF (%)" column of the paid-in-full triangle above; the loan-age view is under Loan age analysis.`;
     document.getElementById("bsp-pp-link").addEventListener("click", (e) => { e.preventDefault(); tab = "analysis"; sub = "prepay"; render(); });
