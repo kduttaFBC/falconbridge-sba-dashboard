@@ -106,7 +106,7 @@
     const shown = state.period === "quarterly" ? rows.filter((m) => m.loans || m.default_loans) : rows;
     root.querySelector("#act-table").innerHTML = table(
       [state.period === "annual" ? "Year" : "Quarter", "Loans", "Gross", "SBA-guaranteed", "Original unguaranteed", "Unguaranteed %",
-       "Average loan", "Gross vs prior", "# of Loans Defaulted", "% Cum. Defaulted"],
+       "Average loan", "% Change Orig. Volume", "# of Loans Defaulted", "% Cum. Defaulted"],
       shown.slice().reverse().map((m) => ({drill: [dim, String(m.period)], cells: [esc(label(m)), int(m.loans), money(m.gross), money(m.guar),
         money(m.unguar), pct(m.unguar_share), money(m.avg), chg(m.gross_change), int(m.default_loans), pct(m.cum_def) + small(m.loans)]})), "act-click");
     bindDrill(root.querySelector("#act-table"));
