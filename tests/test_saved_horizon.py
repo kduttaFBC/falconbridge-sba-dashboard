@@ -66,7 +66,7 @@ def test_save_and_reopen_under_every_horizon(hk):
     assert b["versions"] == AN.current_versions() and b["data_quality"]["version"].startswith("dq-1.1")
     assert b["benchmark"]["industry_list"]["count"] == b["benchmark"]["industries"] > 0
     # the saved figures are exactly the dashboard's figures for the same selection
-    live = json.loads(json.dumps(AN.compute(P, sel_of(ABC), 350000, h), default=str))
+    live = json.loads(json.dumps(AN.compute(P, sel_of(ABC), 350000, h, provisional=False), default=str))
     assert a["payload"] == live
     # the Excel job was submitted for exactly the same window (never Full history instead)
     job = A.jobs.load(a["job_id"])
@@ -122,7 +122,7 @@ def test_empty_and_invalid_horizons_save_nothing():
 
 def _legacy_record(lender=GH):
     """An analysis as saved before Step 7: no schema, no basis, no horizon in its criteria, no version block."""
-    p = json.loads(json.dumps(AN.compute(P, sel_of(lender), 350000), default=str))
+    p = json.loads(json.dumps(AN.compute(P, sel_of(lender), 350000, provisional=False), default=str))
     p["criteria"].pop("horizon", None)
     for k in ("versions", "horizon_disclosure"):
         p.pop(k, None)
@@ -176,7 +176,9 @@ def test_version_change_is_shown_and_figures_are_not_recalculated(monkeypatch):
     assert r.status_code == 200 and 'id="version-note"' in r.text and "generator stage1-1.8 (current stage1-9.9)" in r.text
     shown = json.loads(re.search(r'<script id="payload" type="application/json">(.*?)</script>', r.text, re.S).group(1)
                        .replace("<\\/", "</"))
-    assert shown == stored                               # the page carries the frozen figures, unchanged
+    # the page carries the frozen figures, unchanged; plus (approved methodology) the loan-age block derived from the
+    # frozen static pool, display only
+    assert {k: v for k, v in shown.items() if k != "loan_age"} == stored and "loan_age" not in stored
     assert SV.load(aid)["payload"] == stored
 
 

@@ -80,7 +80,7 @@ def test_dashboard_endpoint():
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
 def test_saved_analysis_endpoint():
     sel = GB.resolve(P, *UBB)
-    a = SV.save(settings.LOCAL_USER, AN.compute(P, sel, 350000), "0" * 32, "both", None)
+    a = SV.save(settings.LOCAL_USER, AN.compute(P, sel, 350000, provisional=False), "0" * 32, "both", None)
     last = a["payload"]["prepayment"]["last_complete_year"]
     r = client.get(f"/analyses/{a['id']}/prepayment/industries", params={"year": last})
     assert r.status_code == 200 and r.json()["source"] == "Saved figures"
@@ -89,7 +89,14 @@ def test_saved_analysis_endpoint():
     assert r.status_code == 200 and "not part of the saved figures" in r.json()["source"]
     live = client.get("/dashboard/prepayment/industries",
                       params={"period": P, "name": UBB[0], "state": UBB[1], "cert": UBB[2], "year": 2012}).json()
-    assert r.json()["industries"] == live["industries"]
+    # a saved analysis keeps its saved industries (N/A included, as its saved year); a live dashboard, with the approved
+    # methodology, leaves out N/A and missing NAICS in every year (decision 1, 8 December 2026)
+    if settings.APPROVED_METHODOLOGY:
+        from webapp import naics_exclusion as NX
+        assert [x for x in r.json()["industries"] if not NX.excluded_name(x["name"], NX.APPROVED_SETTINGS)] == live["industries"]
+        assert "N/A" in {x["name"] for x in r.json()["industries"]} and "naics_exclusion" not in r.json()
+    else:
+        assert r.json()["industries"] == live["industries"]
     # the saved record itself is not changed by the request
     assert SV.load(a["id"])["payload"]["prepayment"] == a["payload"]["prepayment"]
 

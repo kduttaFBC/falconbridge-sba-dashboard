@@ -121,7 +121,8 @@ def test_dashboard_horizon_end_to_end_and_full_history_identity():
     sel = GB.resolve(P, "Bank of Hope", "CA", "26610", None)
     full = AN.compute(P, sel, 350000)
     assert full["criteria"]["horizon"]["kind"] == "full" and full["identity"]["in_horizon"] == full["identity"]["eligible"]
-    assert AN.compute(P, sel, 350000, AN.horizon(P, "full")) is full                     # same cached result
+    assert AN.compute(P, sel, 350000, AN.horizon(P, "full"), provisional=False) is \
+        AN.compute(P, sel, 350000, provisional=False)                                    # same cached result
     h20 = AN.horizon(P, "20y")
     p20 = AN.compute(P, sel, 350000, h20)
     assert p20["bank"]["full"]["total"]["total"]["loans"] == 18858                   # assessment section 4

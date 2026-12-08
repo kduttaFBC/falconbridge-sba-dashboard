@@ -70,7 +70,7 @@ def no_network(monkeypatch):
 @pytest.fixture(scope="module")
 def metro():
     sel = GB.resolve("20260630", "US Metro Bank", "CA", "58310")
-    payload = AN.compute("20260630", sel, GB.GC.BENCHMARK_STANDARD_MIN)
+    payload = AN.compute("20260630", sel, GB.GC.BENCHMARK_STANDARD_MIN, provisional=False)
     return SV.save(settings.LOCAL_USER, payload, "0" * 32, "both")
 
 

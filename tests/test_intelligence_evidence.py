@@ -355,7 +355,7 @@ RELEASE = ROOT / "source_data" / "20260630"
 def test_real_saved_analysis_us_metro_matches_independently_validated_values(tmp_path, monkeypatch):
     from webapp import analysis as AN, generator_bridge as GB, saved as SV
     monkeypatch.setattr(SV, "DIR", tmp_path / "analyses")
-    p = AN.compute("20260630", GB.resolve("20260630", "US Metro Bank", "CA"), 350000)
+    p = AN.compute("20260630", GB.resolve("20260630", "US Metro Bank", "CA"), 350000, provisional=False)
     a = SV.load(SV.save("tester", json.loads(json.dumps(p, default=str)), "0" * 32, "both")["id"])
     vshort = IA._version_short(a["payload"]["calculation_version"])
     assert vshort == "stage1-1.8" and vshort not in IA.VERIFIED_VERSIONS          # never registered automatically

@@ -30,7 +30,7 @@ NO_JOB = "0" * 32
 
 def _save(bank, period, h=None, owner=None):
     sel = GB.resolve(period, *bank)
-    payload = AN.compute(period, sel, 350000, h)
+    payload = AN.compute(period, sel, 350000, h, provisional=False)   # what the save route stores
     sel_h = {"kind": h["kind"]} if h else None
     return SV.save(owner or settings.LOCAL_USER, payload, NO_JOB, "both", sel_h)
 
@@ -188,7 +188,7 @@ def test_no_confidential_client_content_in_downloads(section):
     project wording."""
     from webapp import source_notes as SN
     sel = GB.resolve(P_OLD, "FinWise Bank", "UT", "35323")
-    payload = AN.compute(P_OLD, sel, 350000)
+    payload = AN.compute(P_OLD, sel, 350000, provisional=False)
     raw = SN.notes().get((P_OLD, "35323"))
     if not raw:
         pytest.skip("protected source-notes file absent (kept outside Git)")

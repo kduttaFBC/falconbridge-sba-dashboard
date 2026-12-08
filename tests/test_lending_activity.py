@@ -32,7 +32,7 @@ def data():
     for k, b in BANKS.items():
         sel = GB.resolve("20260630", *b)
         ext, _ = AN.bank_data("20260630", sel)
-        out[k] = {"sel": sel, "rows": ext["rows"], "payload": AN.compute("20260630", sel, 350000),
+        out[k] = {"sel": sel, "rows": ext["rows"], "payload": AN.compute("20260630", sel, 350000, provisional=False),
                   "activity": LA.compute(ext["rows"], AN.status_map(), AS_OF)}
     return out
 

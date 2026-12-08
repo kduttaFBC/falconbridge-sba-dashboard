@@ -85,4 +85,8 @@ def test_three_tabs_and_benchmark_categories():
     x = pay["comparison"]["above"]["cum_def"]
     assert rows["above"]["measures"]["cum_def"]["actual"] == CMP.fmt(x["bank"], "pct")
     assert rows["above"]["bank_loans"] == pay["bank"]["fy2000"]["above"]["total"]["loans"]
-    assert 'disabled title="FalconBridge' in r.text            # Non-CRE / CRE: no comparable bank population
+    from webapp import settings
+    if settings.APPROVED_METHODOLOGY:                  # approved CRE split (8 December 2026): every column carries it
+        assert '<tbody data-cat="cre">' in r.text and 'disabled title="FalconBridge' not in r.text
+    else:
+        assert 'disabled title="FalconBridge' in r.text        # Non-CRE / CRE: no comparable bank population

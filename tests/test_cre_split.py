@@ -1,10 +1,11 @@
-"""Stream D: provisional bank CRE / Non-CRE split (pending client confirmation; off in production).
+"""Stream D: bank CRE / Non-CRE split, APPROVED at 120 months by FalconBridge on 8 December 2026 (180: exploratory only).
 
   * one shared classifier (benchmark.is_cre), identical to the benchmark's 120-month CRE flag on edge cases;
-  * settings: FBX_ENABLE_PENDING_METHODOLOGY off by default; FBX_CRE_TERM_MONTHS only 120 or 180 (else refuses to start);
-  * flag off: payloads, dashboard and Compare Lenders pages, audit downloads, saved analyses and benchmark cache files
-    identical to the code at fe09d16 (run from a `git archive` of that commit in a subprocess);
-  * flag on: bank Non-CRE + CRE = total; 180 months changes classification only for terms 121-180; the SBA groups at
+  * settings: CRE_TERM_MONTHS = 120; FBX_CRE_TERM_MONTHS read only with the pending switch (then 120 or 180, else
+    refuses to start); with the pending switch off it is ignored, whatever its value;
+  * kill switch (FBX_APPROVED_METHODOLOGY=0): payloads, dashboard and Compare Lenders pages, audit downloads, saved
+    analyses and benchmark cache files identical to the code at 6e99148 (run from a `git archive` in a subprocess);
+  * approved: bank Non-CRE + CRE = total; 180 months changes classification only for terms 121-180; the SBA groups at
     120 are the existing benchmark groups; saved analyses and audit downloads keep the confirmed figures.
 Temporary application data only (conftest.py)."""
 import csv
@@ -24,7 +25,7 @@ from webapp import generator_bridge as GB
 from webapp import settings
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE_COMMIT = "1034234"   # integration base (was fe09d16 on the stream branch)
+BASE_COMMIT = "6e99148"   # e2da3f8 (production) + the Prepayments By-industry year selector
 P = "20260630"
 US_METRO = ("US Metro Bank", "CA", "58310")
 FINWISE = ("FinWise Bank", "UT", "35323")
@@ -73,29 +74,33 @@ def test_invalid_threshold_refused():
     assert settings.parse_cre_term("120") == 120 and settings.parse_cre_term("180") == 180
     assert settings.parse_cre_term("") == 120
     assert settings.CRE_TERM_CHOICES == C.CRE_TERM_CHOICES == (120, 180)
-    env = dict(os.environ, FBX_CRE_TERM_MONTHS="150")
+    env = dict(os.environ, FBX_CRE_TERM_MONTHS="150", FBX_ENABLE_PENDING_METHODOLOGY="1")
     r = subprocess.run([sys.executable, "-c", "import webapp.settings"], cwd=ROOT, env=env, capture_output=True,
                        text=True)
     assert r.returncode != 0 and "must be 120 or 180 months" in r.stderr and "was not started" in r.stderr
+    env = dict(os.environ, FBX_CRE_TERM_MONTHS="150", FBX_ENABLE_PENDING_METHODOLOGY="0")   # not read: starts, 120
+    r = subprocess.run([sys.executable, "-c", "import webapp.settings as s; print(s.CRE_TERM_MONTHS)"], cwd=ROOT,
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.split() == ["120"], r.stderr
 
 
-def test_flag_definition_and_default_off():
-    src = (ROOT / "webapp" / "settings.py").read_text()
-    assert ('ENABLE_PENDING_METHODOLOGY = os.environ.get("FBX_ENABLE_PENDING_METHODOLOGY","0")=="1"\n' in src)
-    env = {k: v for k, v in os.environ.items() if k not in ("FBX_ENABLE_PENDING_METHODOLOGY", "FBX_CRE_TERM_MONTHS")}
-    code = "import webapp.settings as s; print(s.ENABLE_PENDING_METHODOLOGY, s.CRE_TERM_MONTHS)"
-    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
-    assert r.stdout.split() == ["False", "120"], r.stderr
-    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
-                       env=dict(env, FBX_ENABLE_PENDING_METHODOLOGY="1", FBX_CRE_TERM_MONTHS="180"))
-    assert r.stdout.split() == ["True", "180"], r.stderr
-    assert AN.cre_months() is None or settings.ENABLE_PENDING_METHODOLOGY
+def test_switch_defaults_and_cre_threshold():
+    keys = ("FBX_ENABLE_PENDING_METHODOLOGY", "FBX_APPROVED_METHODOLOGY", "FBX_CRE_TERM_MONTHS")
+    env = {k: v for k, v in os.environ.items() if k not in keys}
+    code = "import webapp.settings as s; print(s.APPROVED_METHODOLOGY, s.ENABLE_PENDING_METHODOLOGY, s.CRE_TERM_MONTHS)"
+    run = lambda **kw: subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,  # noqa: E731
+                                      env=dict(env, **kw)).stdout.split()
+    assert run() == ["True", "False", "120"]
+    assert run(FBX_CRE_TERM_MONTHS="180") == ["True", "False", "120"]          # not approved, not read
+    assert run(FBX_ENABLE_PENDING_METHODOLOGY="1", FBX_CRE_TERM_MONTHS="180") == ["True", "True", "180"]
+    assert run(FBX_APPROVED_METHODOLOGY="0") == ["False", "False", "120"]
+    assert settings.CRE_TERM_APPROVED == 120
 
 
-# ------------------------------------------------------------------ code at fe09d16 (subprocess)
+# ------------------------------------------------------------------ code at 6e99148 (subprocess)
 @pytest.fixture(scope="module")
 def old_tree(tmp_path_factory):
-    d = tmp_path_factory.mktemp("fe09d16")
+    d = tmp_path_factory.mktemp("c6e99148")
     raw = subprocess.run(["git", "-C", str(ROOT), "archive", BASE_COMMIT], capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(raw)) as t:
         t.extractall(d, filter="data")
@@ -106,7 +111,8 @@ def old_tree(tmp_path_factory):
 
 
 def _run_old(old_tree, code):
-    env = {k: v for k, v in os.environ.items() if k not in ("FBX_ENABLE_PENDING_METHODOLOGY", "FBX_CRE_TERM_MONTHS")}
+    env = {k: v for k, v in os.environ.items() if k not in ("FBX_ENABLE_PENDING_METHODOLOGY", "FBX_CRE_TERM_MONTHS",
+                                                             "FBX_APPROVED_METHODOLOGY")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     r = subprocess.run([sys.executable, "-c", code], cwd=old_tree, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-3000:]
@@ -140,7 +146,7 @@ def _synthetic_release(folder):
     return rows
 
 
-def test_benchmark_cache_files_byte_identical_to_fe09d16(old_tree, tmp_path, monkeypatch):
+def test_benchmark_cache_files_byte_identical_to_6e99148(old_tree, tmp_path, monkeypatch):
     rel = tmp_path / "rel" / "20991231"
     _synthetic_release(rel)
     old_cache, new_cache = tmp_path / "old_cache", tmp_path / "new_cache"
@@ -192,7 +198,7 @@ def _rows(rel):
         return list(csv.DictReader(f))
 
 
-# ------------------------------------------------------------------ flag off: identical to fe09d16 (real release)
+# ------------------------------------------------------------------ kill switch: identical to 6e99148 (real release)
 OLD_VIEWS = """
 import sys, json, os, re
 from io import BytesIO
@@ -262,8 +268,8 @@ def _views(client, A):
 
 
 @needs_release
-def test_flag_off_identical_to_fe09d16(old_views, monkeypatch):
-    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", False)
+def test_kill_switch_identical_to_6e99148(old_views, monkeypatch):
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", False)
     sel = GB.resolve(P, *US_METRO)
     assert _j(AN.compute(P, sel, 350000)) == old_views["payload_full"]
     assert _j(AN.compute(P, sel, 500000, AN.horizon(P, "10y"))) == old_views["payload_10y"]
@@ -276,8 +282,9 @@ def test_flag_off_identical_to_fe09d16(old_views, monkeypatch):
 
 @needs_release
 @pytest.mark.parametrize("months", [120, 180])
-def test_flag_on_saved_and_audit_keep_confirmed_figures(old_views, monkeypatch, months):
-    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", True)
+def test_approved_saved_and_audit_keep_confirmed_figures(old_views, monkeypatch, months):
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
+    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", months != 120)      # 180: exploratory only
     monkeypatch.setattr(settings, "CRE_TERM_MONTHS", months)
     A, client = _client()
     sel = GB.resolve(P, *US_METRO)
@@ -286,7 +293,10 @@ def test_flag_on_saved_and_audit_keep_confirmed_figures(old_views, monkeypatch, 
     new = _views(client, A)
     assert new["audit_benchmark"] == old_views["audit_benchmark"]          # audit downloads unchanged
     assert new["audit_headline"] == old_views["audit_headline"]
-    assert new["dashboard"] != old_views["dashboard"] and "Provisional" in new["dashboard"]
+    assert new["dashboard"] != old_views["dashboard"]
+    want = "Methodology confirmed by FalconBridge, 8 December 2026: CRE = loan term over 120 months" if months == 120 \
+        else "Provisional — exploratory settings"
+    assert want in new["dashboard"]
     # saved analysis: the POST /analyses route stores the confirmed payload only
     monkeypatch.setattr(A, "submit_job", lambda *a, **k: {"id": "0" * 32})
     r = client.post("/analyses", data=dict(Q, token=A.FORM_TOKEN, view="both"), follow_redirects=False)
@@ -299,15 +309,15 @@ def test_flag_on_saved_and_audit_keep_confirmed_figures(old_views, monkeypatch, 
         AN.saved_payload(AN.compute(P, sel, 350000))
 
 
-# ------------------------------------------------------------------ flag on: the bank split
+# ------------------------------------------------------------------ approved: the bank split
 ADDITIVE = ("loans", "orig", "guar", "unguar", "active", "active_orig", "chgoff", "chgoff_orig", "chgoff_amt",
             "pif_orig", "purch_orig", "age_loans", "age_excluded")
 
 
 @needs_release
 @pytest.mark.parametrize("h", [None, "10y"])
-def test_flag_on_bank_groups_sum_to_total(monkeypatch, h):
-    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", True)
+def test_approved_bank_groups_sum_to_total(monkeypatch, h):
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     monkeypatch.setattr(settings, "CRE_TERM_MONTHS", 120)
     sel = GB.resolve(P, *US_METRO)
     p = AN.compute(P, sel, 350000, AN.horizon(P, h) if h else None)
@@ -333,14 +343,16 @@ def test_flag_on_bank_groups_sum_to_total(monkeypatch, h):
     assert tiles["cre"]["bank_loans"] == p["bank"]["fy2000"]["cre"]["total"]["loans"] and tiles["cre"]["provisional"]
     assert p["provisional_cre"]["disclosure"] == ("CRE / Non-CRE is a term proxy (TermInMonths > 120 = CRE), not "
                                                  "collateral data; 120-month and 0-month terms are Non-CRE")
-    assert p["provisional_cre"]["label"].startswith("Provisional — CRE / Non-CRE for the bank is an extension")
+    assert p["provisional_cre"]["label"] == ("Methodology confirmed by FalconBridge, 8 December 2026: CRE = loan term "
+                                            "over 120 months") and p["provisional_cre"]["approved"]
     assert {"noncre", "cre"} <= set(p["insights"]["groups"])
-    assert any(l["label"] == "Loan term (provisional)" for l in p["insights"]["groups"]["total"]["lines"])
+    assert any(l["label"] == "Loan term" for l in p["insights"]["groups"]["total"]["lines"])
+    assert not any("provisional" in l["label"].lower() for g in p["insights"]["groups"].values() for l in g["lines"])
 
 
 @needs_release
 def test_threshold_180_moves_only_terms_121_to_180(monkeypatch):
-    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", True)
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     sel = GB.resolve(P, *US_METRO)
     out = {}
     for m in (120, 180):
@@ -364,7 +376,7 @@ def test_threshold_180_moves_only_terms_121_to_180(monkeypatch):
 
 @needs_release
 def test_dashboard_and_compare_show_bank_split(monkeypatch):
-    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", True)
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     monkeypatch.setattr(settings, "CRE_TERM_MONTHS", 180)
     A, client = _client()
     r = client.get("/dashboard", params=dict(Q, tab="benchmark"))

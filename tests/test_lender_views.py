@@ -46,7 +46,7 @@ def saved():
     out = {}
     for k, (name, state, cert) in BANKS.items():
         sel = GB.resolve("20260630", name, state, cert)
-        payload = AN.compute("20260630", sel, GB.GC.BENCHMARK_STANDARD_MIN)
+        payload = AN.compute("20260630", sel, GB.GC.BENCHMARK_STANDARD_MIN, provisional=False)
         out[k] = SV.save(settings.LOCAL_USER, payload, "0" * 32, "both")
     return out
 

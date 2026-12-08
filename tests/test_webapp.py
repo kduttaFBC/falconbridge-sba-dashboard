@@ -477,7 +477,7 @@ def test_saved_analysis_reopens_identically_and_never_overwrites():
     assert id1 != id2
     a = SV.load(id1)
     sel = GB.resolve("20260630", "US Metro Bank", "CA")
-    assert json.loads(json.dumps(a["payload"], default=str)) == json.loads(json.dumps(AN.compute("20260630", sel, 1000000), default=str))
+    assert json.loads(json.dumps(a["payload"], default=str)) == json.loads(json.dumps(AN.compute("20260630", sel, 1000000, provisional=False), default=str))
     assert a["criteria"]["threshold"] == 1000000 and a["view"] == "above" and a["criteria"]["cert"] == "58310"
     page = client.get(f"/analyses/{id1}").text
     assert "Saved analysis" in page and "$1,000,000" in page
@@ -734,7 +734,7 @@ def _saved_for(owner):
     """A real Saved Analysis (US Metro, 20260630, $350,000) owned by `owner`, for page-wording tests."""
     from webapp import analysis as AN, generator_bridge as GB, saved as SV
     sel = GB.resolve("20260630", "US Metro Bank", "CA")
-    return SV.save(owner, AN.compute("20260630", sel, 350000), "0" * 32, "both")["id"]
+    return SV.save(owner, AN.compute("20260630", sel, 350000, provisional=False), "0" * 32, "both")["id"]
 
 
 @pytest.mark.parametrize("mode", ["local", "preview", "public"])
