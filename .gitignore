@@ -23,6 +23,9 @@
 !/acceptance/data_quality/*.py
 !/acceptance/data_quality/README.md
 !/acceptance/data_quality/OUTSTANDING_ITEMS.md
+!/acceptance/reconciliation/
+/acceptance/reconciliation/*
+!/acceptance/reconciliation/README.md
 !/acceptance/audit/
 /acceptance/audit/*
 !/acceptance/audit/*.py
