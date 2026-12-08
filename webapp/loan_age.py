@@ -42,7 +42,10 @@ METHODS = ("weighted_observed", "simple_average")
 #   FBX_LOAN_AGE_SETTINGS='{"method": "simple_average", "include_partial": true, "first_vintage": 2005}'
 # Unknown keys and invalid values are refused (SettingsError) - never silently ignored.
 SETTINGS = {"method": "weighted_observed", "include_partial": False, "min_loans": 10, "first_vintage": None,
-            "last_vintage": None, "max_age": None}
+            "last_vintage": None, "max_age": None, "min_vintages": 5}
+# Display only (not a pooled_curves parameter): ages with fewer contributing vintages than min_vintages are calculated
+# and kept in the payload (suppressed=True) but not charted or tabulated; every view says so.
+DISPLAY_SETTINGS = ("min_vintages",)
 SETTINGS_ENV = "FBX_LOAN_AGE_SETTINGS"
 PROVISIONAL_LABEL = "Provisional \u2014 methodology pending client confirmation"
 
@@ -80,6 +83,8 @@ def parse_settings(text=None):
             raise SettingsError(f"{SETTINGS_ENV}: min_loans must be a whole number >= 0 (got {v!r})")
         if k in ("first_vintage", "last_vintage") and v is not None and not (_int(v) and 1900 <= v <= 2100):
             raise SettingsError(f"{SETTINGS_ENV}: {k} must be null or a year (got {v!r})")
+        if k == "min_vintages" and not (_int(v) and v >= 1):
+            raise SettingsError(f"{SETTINGS_ENV}: min_vintages must be a whole number >= 1 (got {v!r})")
         if k == "max_age" and v is not None and not (_int(v) and v >= 0):
             raise SettingsError(f"{SETTINGS_ENV}: max_age must be null or a whole number >= 0 (got {v!r})")
     out.update(over)
@@ -151,26 +156,76 @@ def settings_text(cfg, last_observed_year):
     parts.append("all vintages" if fv is None and lv is None else f"vintages {fv if fv is not None else 'earliest'}"
                  f"\u2013{lv if lv is not None else 'latest'} only")
     parts.append(f"ages with fewer than {cfg['min_loans']} loans flagged as small samples")
+    parts.append(f"ages with fewer than {cfg['min_vintages']} contributing vintages not shown")
     if cfg["max_age"] is not None:
         parts.append(f"ages up to {cfg['max_age']} years")
     return "; ".join(parts) + "."
 
 
+# Historical data-quality indicators of the PREPAYMENT measure (charge-off dates are unaffected: never on loss). The
+# release dates every paid-in-full before 2005 as 2005 (static_pool.PIF_DATES_FROM). Same wording as Stream C.
+PRE_PIF_LABEL = "Includes pre-2005 vintages"
+PIF_2005_LABEL = "Payoffs dated 2005 \u2014 understated"
+
+
+def indicator_texts(pf=2005):
+    """{key: (label, one-line explanation)} of the two indicators (informational, warning)."""
+    return {"pre_pif_vintages": (PRE_PIF_LABEL.replace("2005", str(pf)),
+                                 f"at least one contributing vintage was first disbursed before {pf}. The SBA data date "
+                                 f"every pre-{pf} payoff as {pf}, so for those vintages the cumulative total is complete "
+                                 f"but the timing of early payoffs is approximate."),
+            "pif_dated_2005": (PIF_2005_LABEL.replace("2005", str(pf)),
+                               f"at this age at least one contributing vintage V has V + age < {pf}, i.e. its window "
+                               f"ends before {pf}; payoffs that occurred within that window are recorded in {pf}, so "
+                               f"cumulative prepayment at this age is understated.")}
+
+
+def age_ranges(ages):
+    """[20, 21, 22, 30] -> 'Ages 20–22 and 30'; [34] -> 'Age 34'."""
+    runs = []
+    for k in sorted(ages):
+        if runs and k == runs[-1][1] + 1:
+            runs[-1][1] = k
+        else:
+            runs.append([k, k])
+    parts = [f"{a}\u2013{b}" if b > a else str(a) for a, b in runs]
+    return ("Ages " if len(ages) > 1 else "Age ") + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1
+                                                    else parts[0])
+
+
+def suppression_text(suppressed, min_vintages):
+    if not suppressed:
+        return None
+    return (f"{age_ranges(suppressed)} not shown: fewer than {min_vintages} contributing vintages (setting). "
+            "The figures are calculated and retained.")
+
+
 def panel(sp, cfg=None, pif_dates_from=None):
     """Display block for one static-pool result (the dashboard payload's "static_pool"): pooled_curves with the
     effective settings, unchanged under "curves", plus the provisional marker, the settings used (and in plain words)
-    and per-age flags. small_sample = below_min_loans; pif_timing_unreliable = a contributing vintage was disbursed
-    before pif_dates_from (the release dates every earlier payoff in that year). Display only: never stored."""
+    and per-age flags:
+      small_sample     = below_min_loans;
+      pre_pif_vintages = (informational, prepayment only) a contributing vintage was first disbursed before
+                         pif_dates_from; n_pre_pif_vintages counts them;
+      pif_dated_2005   = (warning, prepayment only) a contributing vintage V has V + age < pif_dates_from: payoffs in
+                         its window carry a pif_dates_from date, so cumulative prepayment at this age is understated;
+      suppressed       = fewer contributing vintages than min_vintages (kept here, not displayed).
+    Display only: never stored."""
     if not sp or "vintages" not in sp:
         return None
     cfg = parse_settings() if cfg is None else cfg
     pf = pif_dates_from or sp.get("pif_dates_from") or 2005
-    curves = pooled_curves(sp, **cfg)
+    curves = pooled_curves(sp, **{k: v for k, v in cfg.items() if k not in DISPLAY_SETTINGS})
     flags = []
     for a in curves["ages"]:
         early = [v for v in a["vintages"] if v < pf]
-        flags.append({"small_sample": a["below_min_loans"], "pif_timing_unreliable": bool(early),
-                      "pre_pif_vintages": len(early)})
+        flags.append({"small_sample": a["below_min_loans"], "pre_pif_vintages": bool(early),
+                      "n_pre_pif_vintages": len(early),
+                      "pif_dated_2005": any(v + a["age"] < pf for v in a["vintages"]),
+                      "suppressed": a["n_vintages"] < cfg["min_vintages"]})
+    suppressed = [a["age"] for a, f in zip(curves["ages"], flags) if f["suppressed"]]
     return {"provisional": True, "label": PROVISIONAL_LABEL, "settings": cfg,
             "settings_text": settings_text(cfg, curves["last_observed_year"]), "pif_dates_from": pf,
+            "indicators": {k: {"label": l, "text": t} for k, (l, t) in indicator_texts(pf).items()},
+            "suppressed_ages": suppressed, "suppression_text": suppression_text(suppressed, cfg["min_vintages"]),
             "curves": curves, "flags": flags}

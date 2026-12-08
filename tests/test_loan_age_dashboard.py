@@ -7,10 +7,13 @@ b. flag off: the payload is the cached payload itself, and the dashboard and Com
 c. flag on: the page's payload carries loan_age = pooled_curves of its own static pool, flags correct, provisional label;
    Compare shows each lender's own values; the cached payload is untouched;
 d. saved analyses and audit downloads never carry the provisional block.
+e. the two prepayment data-quality indicators (boundary V + age = 2004 vs 2005) and min_vintages suppression
+   (display only: values kept in the payload, disclosed on the dashboard and per lender in Compare).
 """
 import json
 import re
 import subprocess
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -24,8 +27,9 @@ from webapp import generator_bridge as GB
 from webapp import loan_age as LA
 from webapp import saved as SV
 from webapp import settings
+from webapp import static_pool as SP
 
-from test_loan_age import SPOOL
+from test_loan_age import SPOOL, row
 
 ROOT = Path(__file__).resolve().parents[1]
 client = TestClient(A.app)
@@ -54,18 +58,19 @@ def test_settings_defaults_and_override(monkeypatch):
     monkeypatch.delenv(LA.SETTINGS_ENV, raising=False)
     assert LA.parse_settings() == LA.SETTINGS == {"method": "weighted_observed", "include_partial": False,
                                                    "min_loans": 10, "first_vintage": None, "last_vintage": None,
-                                                   "max_age": None}
+                                                   "max_age": None, "min_vintages": 5}
     monkeypatch.setenv(LA.SETTINGS_ENV, '{"method": "simple_average", "include_partial": true, "first_vintage": 2005,'
-                                        ' "min_loans": 25, "max_age": 12}')
+                                         ' "min_loans": 25, "max_age": 12, "min_vintages": 3}')
     s = LA.parse_settings()
     assert s == {"method": "simple_average", "include_partial": True, "min_loans": 25, "first_vintage": 2005,
-                 "last_vintage": None, "max_age": 12}
+                 "last_vintage": None, "max_age": 12, "min_vintages": 3}
     assert LA.parse_settings("") == LA.SETTINGS and LA.SETTINGS["method"] == "weighted_observed"   # defaults untouched
     text = LA.settings_text(s, 2026)
     assert "Simple average" in text and "partial year 2026 counted as observed" in text and "2005" in text
     assert LA.settings_text(LA.SETTINGS, 2026) == ("Weighted by original amount; only vintages observed through the "
                                                    "end of each year; partial year excluded; all vintages; ages with "
-                                                   "fewer than 10 loans flagged as small samples.")
+                                                   "fewer than 10 loans flagged as small samples; ages with fewer than 5 "
+                                                   "contributing vintages not shown.")
 
 
 @pytest.mark.parametrize("text, why", [
@@ -73,20 +78,57 @@ def test_settings_defaults_and_override(monkeypatch):
     ('{"method": "median"}', "method must be one of"), ('{"include_partial": 1}', "true or false"),
     ('{"min_loans": true}', "min_loans"), ('{"min_loans": -1}', "min_loans"), ('{"min_loans": 2.5}', "min_loans"),
     ('{"first_vintage": "2005"}', "first_vintage"), ('{"max_age": -2}', "max_age"),
-    ('{"first_vintage": 2010, "last_vintage": 2005}', "is after last_vintage")])
+    ('{"first_vintage": 2010, "last_vintage": 2005}', "is after last_vintage"),
+    ('{"min_vintages": 0}', "min_vintages must be a whole number >= 1"), ('{"min_vintages": "5"}', "min_vintages"),
+    ('{"min_vintages": true}', "min_vintages"), ('{"min_vintages": 1.5}', "min_vintages")])
 def test_settings_refused_with_reason(text, why):
     with pytest.raises(LA.SettingsError, match=re.escape(why)):
         LA.parse_settings(text)
 
 
 def test_panel_flags_on_synthetic_pool():
-    pl = LA.panel(SPOOL, LA.SETTINGS, pif_dates_from=2021)   # synthetic: treat 2020 as the "before" vintage
+    cfg = dict(LA.SETTINGS, min_vintages=1)
+    pl = LA.panel(SPOOL, cfg, pif_dates_from=2021)   # synthetic: treat 2020 as the "before" vintage
     assert pl["provisional"] is True and pl["label"].startswith("Provisional")
     assert pl["curves"] == LA.pooled_curves(SPOOL)
-    assert [f["pif_timing_unreliable"] for f in pl["flags"]] == [True, True, True, True]   # 2020 contributes at 0..3
-    assert [f["pif_timing_unreliable"] for f in LA.panel(SPOOL, LA.SETTINGS, pif_dates_from=2020)["flags"]] == [False] * 4
-    assert [f["small_sample"] for f in LA.panel(SPOOL, dict(LA.SETTINGS, min_loans=6))["flags"]] == [False, False, True, True]
+    assert [f["pre_pif_vintages"] for f in pl["flags"]] == [True, True, True, True]   # 2020 contributes at 0..3
+    assert [f["pif_dated_2005"] for f in pl["flags"]] == [True, False, False, False]  # only 2020 + 0 < 2021
+    assert [f["pre_pif_vintages"] for f in LA.panel(SPOOL, cfg, pif_dates_from=2020)["flags"]] == [False] * 4
+    assert [f["small_sample"] for f in LA.panel(SPOOL, dict(cfg, min_loans=6))["flags"]] == [False, False, True, True]
     assert LA.panel(None) is None and LA.panel({}) is None
+
+
+def test_pif_dated_2005_boundary_at_the_real_cutoff():
+    """V + age = 2004: the window ends before 2005 -> understated; V + age = 2005: not."""
+    rows = [row("2003-03-01", pif="2005-01-01"), row("2003-06-01"), row("2004-02-01", pif="2005-01-01"),
+            row("2006-02-01"), row("2007-02-01")]
+    sp = SP.compute(rows, ["X"], date(2008, 6, 30), {2003: 2, 2004: 1, 2006: 1, 2007: 1})
+    pl = LA.panel(sp, dict(LA.SETTINGS, min_vintages=1))
+    assert pl["pif_dates_from"] == 2005 == SP.PIF_DATES_FROM
+    ages = pl["curves"]["ages"]
+    assert [a["vintages"] for a in ages] == [[2003, 2004, 2006, 2007], [2003, 2004, 2006], [2003, 2004], [2003, 2004],
+                                             [2003]]
+    # age 1: 2003 + 1 = 2004 < 2005 -> warning; age 2: 2003 + 2 = 2005, 2004 + 2 = 2006 -> no warning
+    assert [f["pif_dated_2005"] for f in pl["flags"]] == [True, True, False, False, False]
+    assert [f["pre_pif_vintages"] for f in pl["flags"]] == [True] * 5
+    assert [f["n_pre_pif_vintages"] for f in pl["flags"]] == [2, 2, 2, 2, 1]
+    ind = pl["indicators"]
+    assert ind["pre_pif_vintages"]["label"] == "Includes pre-2005 vintages"
+    assert ind["pif_dated_2005"]["label"] == "Payoffs dated 2005 — understated"
+    assert "cumulative total is complete but the timing of early payoffs is approximate" in ind["pre_pif_vintages"]["text"]
+    assert "V + age < 2005" in ind["pif_dated_2005"]["text"] and "is understated" in ind["pif_dated_2005"]["text"]
+
+
+def test_min_vintages_suppresses_display_only():
+    pl = LA.panel(SPOOL, dict(LA.SETTINGS, min_vintages=2))
+    assert pl["curves"] == LA.pooled_curves(SPOOL)                       # values unchanged, every age kept
+    assert [f["suppressed"] for f in pl["flags"]] == [False, False, False, True] and pl["suppressed_ages"] == [3]
+    assert pl["suppression_text"] == ("Age 3 not shown: fewer than 2 contributing vintages (setting). The figures are "
+                                      "calculated and retained.")
+    pl = LA.panel(SPOOL, LA.SETTINGS)                                     # default 5: SPOOL has at most 4 vintages
+    assert pl["suppressed_ages"] == [0, 1, 2, 3] and pl["suppression_text"].startswith("Ages 0–3 not shown: fewer than 5")
+    assert LA.panel(SPOOL, dict(LA.SETTINGS, min_vintages=1))["suppression_text"] is None
+    assert LA.age_ranges([20, 21, 22, 30]) == "Ages 20–22 and 30"
 
 
 # ---------------------------------------------------------------- b. flag off: unchanged output
@@ -123,11 +165,17 @@ def test_flag_on_dashboard_payload_equals_pooled_curves(flag):
     cached = AN.compute(P, GB.resolve(P, "US Metro Bank", "CA"), 350000, AN.horizon(P))
     assert "loan_age" not in cached                                     # the cached calculation is untouched
     la = pay["loan_age"]
-    expect = json.loads(json.dumps(LA.pooled_curves(cached["static_pool"], **LA.SETTINGS), default=str))
+    curve_cfg = {k: v for k, v in LA.SETTINGS.items() if k != "min_vintages"}
+    expect = json.loads(json.dumps(LA.pooled_curves(cached["static_pool"], **curve_cfg), default=str))
     assert la["curves"] == expect and la["provisional"] is True and la["settings"] == LA.SETTINGS
     for a, f in zip(expect["ages"], la["flags"]):
         assert f["small_sample"] == (a["loans"] < 10)
-        assert f["pif_timing_unreliable"] == any(v < 2005 for v in a["vintages"])
+        assert f["pre_pif_vintages"] == any(v < 2005 for v in a["vintages"])
+        assert f["pif_dated_2005"] == any(v + a["age"] < 2005 for v in a["vintages"])
+        assert f["suppressed"] == (a["n_vintages"] < 5)
+    sup = [a["age"] for a in expect["ages"] if a["n_vintages"] < 5]
+    assert sup and la["suppressed_ages"] == sup                          # suppressed: still in the payload
+    assert la["suppression_text"] == LA.suppression_text(sup, 5) and 'id="la-suppressed"' in r.text
     assert {k: v for k, v in pay.items() if k != "loan_age"} == json.loads(json.dumps(cached, default=str))
 
 
@@ -149,8 +197,16 @@ def test_flag_on_compare_shows_each_lenders_own_values(flag):
         for a in c["ages"][:5]:
             assert CMP.fmt(a["prepay_pct"], "pct") in r.text and CMP.fmt(a["loss_pct"], "pct") in r.text
             assert f"{a['n_vintages']} vintage{'s' if a['n_vintages'] != 1 else ''} / {a['loans']:,} loans" in r.text
+        sup = [a for a in c["ages"] if a["n_vintages"] < 5]
+        if name == "US Metro Bank":                                      # younger lender: its oldest ages suppressed
+            assert sup and f"US Metro Bank: {LA.suppression_text([a['age'] for a in sup], 5)}" in r.text
+            assert f"suppressed ({sup[0]['n_vintages']} vintages)" in r.text
     data = json.loads(re.search(r'<script id="loan-age-data" type="application/json">(.*?)</script>', r.text, re.S).group(1))
     assert [l["name"] for l in data["lenders"]] == ["US Metro Bank", "Bank of Hope"]
+    usm = LA.pooled_curves(AN.compute(P, GB.resolve(P, "US Metro Bank", "CA", "58310"), 350000, AN.horizon(P))["static_pool"])
+    assert data["lenders"][0]["prepay_pct"] == [a["prepay_pct"] if a["n_vintages"] >= 5 else None
+                                                for a in usm["ages"]][:len(data["ages"])]
+    assert "Payoffs dated 2005 — understated" in r.text and "Includes pre-2005 vintages" in r.text
 
 
 # ---------------------------------------------------------------- d. never stored

@@ -238,9 +238,10 @@
       </div>
       <p class="limit" id="sp-limit" hidden></p>
     </section>{% if payload.loan_age %}
-    <section class="card" id="la-card"><div class="sec-head"><h2>Cumulative by loan age (all vintages pooled)</h2>
+    <section class="card" id="la-card"><style>#la-card .tag-s.la-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; }</style><div class="sec-head"><h2>Cumulative by loan age (all vintages pooled)</h2>
       <span class="badge" id="la-provisional">{{ payload.loan_age.label }}</span></div>
       <p class="fine">Bank only &middot; % of the contributing vintages' original gross amount &middot; x: years since first disbursement (0 = year of first disbursement). Not part of saved analyses, audit downloads or the Excel workbook.</p>
+      <p class="warn" id="la-suppressed" hidden></p>
       <div id="la-body">
       <div class="grid2">
         <figure class="chart"><figcaption>Prepayment: cumulative paid-in-full % by loan age <span>hollow markers: small samples</span></figcaption><div class="cv"><canvas id="c-la-pif"></canvas></div></figure>
@@ -734,12 +735,17 @@
   }
 {% if payload.loan_age %}  // pending methodology (FBX_ENABLE_PENDING_METHODOLOGY): pooled cumulative prepayment / loss by loan age, provisional
   function loanAge() {
-    const LG = P.loan_age, A = LG.curves.ages, F = LG.flags, PF = LG.pif_dates_from, ML = LG.settings.min_loans;
+    const LG = P.loan_age, F_ = LG.flags, ML = LG.settings.min_loans, IND = LG.indicators;
+    const idx = LG.curves.ages.map((_, i) => i).filter((i) => !F_[i].suppressed);       // suppressed ages: kept, not shown
+    const A = idx.map((i) => LG.curves.ages[i]), F = idx.map((i) => F_[i]);
+    const sup = document.getElementById("la-suppressed");
+    sup.hidden = !LG.suppression_text; sup.textContent = LG.suppression_text || "";
     document.getElementById("la-body").hidden = !A.length; document.getElementById("la-limit").hidden = !!A.length;
-    if (!A.length) { document.getElementById("la-limit").textContent = "No loan age is observed for this bank with these settings."; return; }
+    if (!A.length) { document.getElementById("la-limit").textContent = "No loan age is shown for this bank with these settings."; return; }
+    const tagW = `<span class="tag-s la-warn">${esc(IND.pif_dated_2005.label)}</span>`, tagI = `<span class="tag-s la-info">${esc(IND.pre_pif_vintages.label)}</span>`;
     const ks = A.map((a) => a.age), ex = A.map((a, i) => `${a.n_vintages} vintage${a.n_vintages === 1 ? "" : "s"} / ${int(a.loans)} loans` + (F[i].small_sample ? " · small sample" : ""));
-    const ds = (key, label, color, early) => { const d = line(label, A.map((a) => a[key]), color, false,
-      ex.map((t, i) => t + (early && F[i].pif_timing_unreliable ? ` · payoff timing before ${PF} not reliable` : "")));
+    const ds = (key, label, color, pif) => { const d = line(label, A.map((a) => a[key]), color, false,
+      ex.map((t, i) => t + (pif && F[i].pif_dated_2005 ? " · " + IND.pif_dated_2005.label : "") + (pif && F[i].pre_pif_vintages ? " · " + IND.pre_pif_vintages.label : "")));
       d.pointBackgroundColor = F.map((f) => f.small_sample ? "#ffffff" : color); d.pointRadius = F.map((f) => f.small_sample ? 3 : 2); return d; };
     const opt = {fmt: pct, options: {scales: {x: {grid: {display: false}, title: {display: true, text: "Years since first disbursement", color: MUTED}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true}},
       y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}};
@@ -747,18 +753,19 @@
     chart("c-la-co", "line", ks, [ds("loss_pct", "Cumulative loss %", ORANGE, false)], opt);
     const rng = (v) => v.length ? `${v[0]}–${v[v.length - 1]} (${v.length})` : "none (0)";
     document.getElementById("t-la").innerHTML = table(["Age", "Contributing vintages", "Eligible loans", "Original ($mm)", "Cum. prepaid ($mm)", "Prepay %",
-      "Cum. gross charge-off ($mm)", "Loss %", "Flags"], A.map((a, i) => ({cells: [String(a.age), esc(rng(a.vintages)), int(a.loans), a.orig_mm.toFixed(3),
-      a.prepay_num_mm.toFixed(3), pct(a.prepay_pct), a.loss_num_mm.toFixed(3), pct(a.loss_pct),
-      [F[i].small_sample ? '<span class="tag-s">small sample</span>' : "", F[i].pif_timing_unreliable ? `<span class="tag-s">payoff timing before ${PF} not reliable</span>` : ""].filter(Boolean).join(" ") || "–"]})), "la");
-    const early = F.filter((f) => f.pif_timing_unreliable).length, small = F.filter((f) => f.small_sample).length;
+      "Prepayment data quality", "Cum. gross charge-off ($mm)", "Loss %", "Flags"], A.map((a, i) => ({cells: [String(a.age), esc(rng(a.vintages)), int(a.loans), a.orig_mm.toFixed(3),
+      a.prepay_num_mm.toFixed(3), pct(a.prepay_pct), [F[i].pif_dated_2005 ? tagW : "", F[i].pre_pif_vintages ? tagI : ""].filter(Boolean).join(" ") || "–",
+      a.loss_num_mm.toFixed(3), pct(a.loss_pct), F[i].small_sample ? '<span class="tag-s">small sample</span>' : "–"]})), "la");
+    const nW = F.filter((f) => f.pif_dated_2005).length, nI = F.filter((f) => f.pre_pif_vintages).length, small = F.filter((f) => f.small_sample).length;
     document.getElementById("la-caveats").innerHTML = [
-      `${LG.label}. Settings: ${LG.settings_text}`,
-      "Each age pools the bank's vintages observed through that many years since first disbursement, so older ages rest on fewer, older vintages (contributing vintages and eligible loans in the table). An age no vintage has reached is not shown and is not treated as zero.",
-      ...(small ? [`Small sample (${small} age(s); hollow markers): fewer than ${ML} loans in the contributing vintages.`] : []),
-      ...(early ? [`Paid-in-full dates: the SBA FOIA data have no paid-in-full date before ${PF}, and historical paid-in-full dates are concentrated in ${PF}: loans paid in full earlier carry a ${PF} date. ` +
-        `At the ${early} age(s) flagged, the contributing vintages include vintages disbursed before ${PF}, so the timing of payoffs before ${PF} is not reliable and the prepayment value should not be read as timing. Charge-off dates are not affected.`] : []),
-      "Charge-offs are gross: the FOIA data have no recoveries, so net losses cannot be shown. All percentages use original gross amounts, not current balances.",
-    ].map((t) => `<li>${esc(t)}</li>`).join("");
+      esc(`${LG.label}. Settings: ${LG.settings_text}`),
+      ...(LG.suppression_text ? [esc(LG.suppression_text)] : []),
+      esc("Each age pools the bank's vintages observed through that many years since first disbursement, so older ages rest on fewer, older vintages (contributing vintages and eligible loans in the table). An age no vintage has reached is not shown and is not treated as zero."),
+      ...(small ? [esc(`Small sample (${small} age(s); hollow markers): fewer than ${ML} loans in the contributing vintages.`)] : []),
+      ...(nW ? [`${tagW} (prepayment only; ${nW} age(s)): ${esc(IND.pif_dated_2005.text)}`] : []),
+      ...(nI ? [`${tagI} (prepayment only, informational; ${nI} age(s)): ${esc(IND.pre_pif_vintages.text)}`] : []),
+      esc("Charge-off dates are not affected by the paid-in-full dating: neither indicator applies to loss. Charge-offs are gross: the FOIA data have no recoveries, so net losses cannot be shown. All percentages use original gross amounts, not current balances."),
+    ].map((t) => `<li>${t}</li>`).join("");
   }
 {% endif %}  document.querySelectorAll("[data-sp]").forEach((b) => b.addEventListener("click", () => {
     if (!SP) return;

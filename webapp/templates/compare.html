@@ -254,22 +254,26 @@
     #loan-age .la-grid { grid-template-columns: 1fr; }
     #loan-age .la-t td.num { white-space: normal; min-width: 120px; }
     #loan-age .la-t .tag-s { display: inline-block; margin: 2px 0 0; }
+    #loan-age .tag-s.la-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; }
   </style>
   <div class="sec-head"><h2>Cumulative by loan age <span class="muted">(all vintages pooled, each lender separately)</span></h2>
     <span class="badge" id="la-provisional">{{ loan_age.label }}</span></div>
   <p class="sub">x: years since first disbursement (0 = year of first disbursement) &middot; each lender's own static pool (Portfolio Analysis &rarr; Static pool) &middot; % of the contributing vintages' original gross amount &middot; bank only, no SBA benchmark</p>
+  {% if loan_age.suppression %}<p class="warn" id="la-suppressed">{% for x in loan_age.suppression %}{{ x.name }}: {{ x.text }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endif %}
   <div class="cgrid la-grid">{% for m in loan_age.measures %}
     <figure><figcaption>{{ m.title }}</figcaption>
       <div class="cv"><canvas id="c-la-{{ m.key }}" role="img" aria-label="{{ m.title }}"></canvas></div>
       <details open><summary>Table</summary><div class="tscroll"><table class="data la-t" id="t-la-{{ m.key }}"><thead><tr><th>Age</th>{% for c in columns %}<th class="num"><span class="sw" style="border-color:{{ c.color }}"></span>{{ c.name }}</th>{% endfor %}</tr></thead>
-        <tbody>{% for r in m.rows %}<tr><td>{{ r.age }}</td>{% for x in r.cells %}<td class="num">{% if x %}<span class="la-v">{{ x.value }}</span><br><small title="contributing vintages {{ x.range }}">{{ x.n_vintages }} vintage{{ "s" if x.n_vintages != 1 }} / {{ x.loans }} loans</small>{% if x.small or x.early %}<br>{% endif %}{% if x.small %}<span class="tag-s">small sample</span>{% endif %}{% if x.early %} <span class="tag-s">payoff timing before {{ loan_age.pif_dates_from }} not reliable</span>{% endif %}{% else %}<span class="miss">not observed</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></details></figure>{% endfor %}
+        <tbody>{% for r in m.rows %}<tr><td>{{ r.age }}</td>{% for x in r.cells %}<td class="num">{% if x and x.suppressed %}<span class="miss la-sup">suppressed ({{ x.n_vintages }} vintage{{ "s" if x.n_vintages != 1 }})</span>{% elif x %}<span class="la-v">{{ x.value }}</span><br><small title="contributing vintages {{ x.range }}">{{ x.n_vintages }} vintage{{ "s" if x.n_vintages != 1 }} / {{ x.loans }} loans</small>{% if x.small or x.info or x.warn %}<br>{% endif %}{% if x.small %}<span class="tag-s">small sample</span>{% endif %}{% if x.warn %} <span class="tag-s la-warn">{{ loan_age.indicators.pif_dated_2005.label }}</span>{% endif %}{% if x.info %} <span class="tag-s la-info">{{ loan_age.indicators.pre_pif_vintages.label }}</span>{% endif %}{% else %}<span class="miss">not observed</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></details></figure>{% endfor %}
   </div>
   <ul class="facts-list fine" id="la-notes">
     <li><strong>{{ loan_age.label }}.</strong> These figures are not part of any saved analysis, audit download or Excel workbook.</li>
     <li>Settings: {{ loan_age.settings_text }}</li>
     <li>Each age pools the lender's vintages observed through that many years since first disbursement; older ages rest on fewer, older vintages (&ldquo;n vintages / loans&rdquo; under each value). &ldquo;Not observed&rdquo; = the lender has no vintage observed that long, never zero.</li>
     {% if loan_age.any_small %}<li>Small sample: fewer than {{ loan_age.min_loans }} loans in the contributing vintages at that age (hollow markers on the charts).</li>{% endif %}
-    {% if loan_age.any_early %}<li>Paid-in-full dates: the SBA FOIA data have no paid-in-full date before {{ loan_age.pif_dates_from }}; loans paid in full earlier carry a {{ loan_age.pif_dates_from }} date. Prepayment values at ages whose contributing vintages include any vintage disbursed before {{ loan_age.pif_dates_from }} are flagged: the timing of those payoffs is not reliable. Charge-off dates are not affected.</li>{% endif %}
+    {% if loan_age.any_warn %}<li><span class="tag-s la-warn">{{ loan_age.indicators.pif_dated_2005.label }}</span> (prepayment only): {{ loan_age.indicators.pif_dated_2005.text }}</li>{% endif %}
+    {% if loan_age.any_info %}<li><span class="tag-s la-info">{{ loan_age.indicators.pre_pif_vintages.label }}</span> (prepayment only, informational): {{ loan_age.indicators.pre_pif_vintages.text }}</li>{% endif %}
+    <li>Charge-off dates are not affected by the paid-in-full dating: neither indicator applies to loss.</li>
     <li>Charge-offs are gross: the FOIA data have no recoveries. Percentages use original gross amounts, not current balances.</li>
   </ul>
 </section>{% endif %}
@@ -534,13 +538,13 @@
       borderColor: l.color, backgroundColor: l.color, borderWidth: 2, tension: 0, spanGaps: false,
       borderDash: [], pointRadius: D.ages.map((k) => k < l.small.length && l.small[k] ? 3 : 1.5),
       pointBackgroundColor: D.ages.map((k) => k < l.small.length && l.small[k] ? "#ffffff" : l.color), pointBorderColor: l.color,
-      extra: D.ages.map((k) => k < l.loans.length ? `${l.n_vintages[k]} vintage${l.n_vintages[k] === 1 ? "" : "s"} / ${l.loans[k].toLocaleString("en-US")} loans` +
-        (l.small[k] ? " · small sample" : "") + (key === "prepay_pct" && l.early[k] ? ` · payoff timing before ${D.pif_dates_from} not reliable` : "") : "not observed")}));
+      extra: D.ages.map((k) => k >= l.loans.length ? "not observed" : l[key][k] === null ? `suppressed (${l.n_vintages[k]} vintage${l.n_vintages[k] === 1 ? "" : "s"})` : `${l.n_vintages[k]} vintage${l.n_vintages[k] === 1 ? "" : "s"} / ${l.loans[k].toLocaleString("en-US")} loans` +
+        (l.small[k] ? " · small sample" : "") + (key === "prepay_pct" && l.warn[k] ? ` · ${D.labels.pif_dated_2005}` : "") + (key === "prepay_pct" && l.info[k] ? ` · ${D.labels.pre_pif_vintages}` : ""))}));
     charts[cid] = new Chart(document.getElementById(cid), {type: "line", data: {labels: D.ages.map(String), datasets: sets}, options: {
       responsive: true, maintainAspectRatio: false, animation: false, interaction: {mode: "index", intersect: false},
       plugins: {legend: {display: true, position: "top", align: "start", labels: {boxWidth: 10, boxHeight: 10}},
         tooltip: {callbacks: {title: (it) => it.length ? "Age " + it[0].label : "",
-          label: (c) => `${c.dataset.label}: ${c.raw === null ? "not observed" : pct(c.raw)} · ${c.dataset.extra[c.dataIndex]}`}}},
+          label: (c) => `${c.dataset.label}: ${c.raw === null ? c.dataset.extra[c.dataIndex] : pct(c.raw) + " · " + c.dataset.extra[c.dataIndex]}`}}},
       scales: {x: {grid: {display: false}, title: {display: true, text: "Years since first disbursement"}},
                y: {beginAtZero: true, ticks: {maxTicksLimit: 5, callback: (v) => pct(v)}}}}});
   }

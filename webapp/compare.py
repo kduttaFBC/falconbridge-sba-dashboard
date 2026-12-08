@@ -261,12 +261,15 @@ def vintage_range(years):
 def loan_age(columns):
     """Cumulative prepayment / loss by loan age, each lender read unchanged from its own provisional block
     (column "_loan_age", set only when settings.ENABLE_PENDING_METHODOLOGY is on); None otherwise. One table per
-    measure: rows = age, columns = lenders; a lender without that age shows a gap, never zero."""
+    measure: rows = age (up to the oldest age any lender shows), columns = lenders; an age a lender has not reached
+    is a gap, never zero; an age below that lender's min_vintages shows "suppressed (n vintages)", is not charted and
+    is disclosed per lender. Prepayment cells carry the two historical data-quality indicators; loss cells never do."""
     blocks = [c.get("_loan_age") for c in columns]
     if not any(blocks):
         return None
     ref = next(b for b in blocks if b)
-    top = max((len(b["curves"]["ages"]) for b in blocks if b), default=0)
+    shown = lambda b, k: k < len(b["flags"]) and not b["flags"][k]["suppressed"]       # noqa: E731
+    top = max((k + 1 for b in blocks if b for k in range(len(b["flags"])) if shown(b, k)), default=0)
     measures = []
     for key, title, pif in LOAN_AGE_MEASURES:
         rows = []
@@ -279,20 +282,29 @@ def loan_age(columns):
                 a, f = b["curves"]["ages"][k], b["flags"][k]
                 cells.append({"value": fmt(a[key], "pct"), "n_vintages": a["n_vintages"], "loans": f"{a['loans']:,}",
                               "range": vintage_range(a["vintages"]), "small": f["small_sample"],
-                              "early": pif and f["pif_timing_unreliable"]})
+                              "suppressed": f["suppressed"],
+                              "info": pif and f["pre_pif_vintages"], "warn": pif and f["pif_dated_2005"]})
             rows.append({"age": k, "cells": cells})
         measures.append({"key": key, "title": title, "rows": rows, "pif": pif})
+
+    def series(b, m):
+        return [b["curves"]["ages"][k][m] if shown(b, k) else None for k in range(min(top, len(b["flags"])))] if b else []
     chart = {"ages": list(range(top)), "min_loans": ref["settings"]["min_loans"], "pif_dates_from": ref["pif_dates_from"],
+             "labels": {k: v["label"] for k, v in ref["indicators"].items()},
              "lenders": [{"name": c["name"], "color": c["color"],
-                          **({m: [a[m] for a in b["curves"]["ages"]] for m, _, _ in LOAN_AGE_MEASURES} if b else
-                             {m: [] for m, _, _ in LOAN_AGE_MEASURES}),
+                          **{m: series(b, m) for m, _, _ in LOAN_AGE_MEASURES},
                           "loans": [a["loans"] for a in b["curves"]["ages"]] if b else [],
                           "n_vintages": [a["n_vintages"] for a in b["curves"]["ages"]] if b else [],
                           "small": [f["small_sample"] for f in b["flags"]] if b else [],
-                          "early": [f["pif_timing_unreliable"] for f in b["flags"]] if b else []}
+                          "info": [f["pre_pif_vintages"] for f in b["flags"]] if b else [],
+                          "warn": [f["pif_dated_2005"] for f in b["flags"]] if b else []}
                          for c, b in zip(columns, blocks)]}
+    flags = [f for b in blocks if b for f in b["flags"] if not f["suppressed"]]
     return {"label": ref["label"], "settings_text": ref["settings_text"], "settings": ref["settings"],
             "pif_dates_from": ref["pif_dates_from"], "min_loans": ref["settings"]["min_loans"],
-            "any_early": any(f["pif_timing_unreliable"] for b in blocks if b for f in b["flags"]),
-            "any_small": any(f["small_sample"] for b in blocks if b for f in b["flags"]),
+            "indicators": ref["indicators"],
+            "any_info": any(f["pre_pif_vintages"] for f in flags), "any_warn": any(f["pif_dated_2005"] for f in flags),
+            "any_small": any(f["small_sample"] for f in flags),
+            "suppression": [{"name": c["name"], "text": b["suppression_text"]} for c, b in zip(columns, blocks)
+                            if b and b["suppression_text"]],
             "measures": measures, "chart": chart}
