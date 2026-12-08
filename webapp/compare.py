@@ -246,3 +246,53 @@ def compatibility(items):
 def json_key(k):
     import json
     return json.dumps(k, sort_keys=True, default=str)
+
+
+# ------------------------------------------------------------------ pending methodology: cumulative by loan age
+LOAN_AGE_MEASURES = (("prepay_pct", "Cumulative prepayment % by loan age", True),
+                     ("loss_pct", "Cumulative loss % by loan age (gross charge-offs)", False))
+
+
+def vintage_range(years):
+    """'2005–2020 (16)': the contributing vintages of one loan age."""
+    return f"{years[0]}–{years[-1]} ({len(years)})" if years else "none (0)"
+
+
+def loan_age(columns):
+    """Cumulative prepayment / loss by loan age, each lender read unchanged from its own provisional block
+    (column "_loan_age", set only when settings.ENABLE_PENDING_METHODOLOGY is on); None otherwise. One table per
+    measure: rows = age, columns = lenders; a lender without that age shows a gap, never zero."""
+    blocks = [c.get("_loan_age") for c in columns]
+    if not any(blocks):
+        return None
+    ref = next(b for b in blocks if b)
+    top = max((len(b["curves"]["ages"]) for b in blocks if b), default=0)
+    measures = []
+    for key, title, pif in LOAN_AGE_MEASURES:
+        rows = []
+        for k in range(top):
+            cells = []
+            for b in blocks:
+                if not b or k >= len(b["curves"]["ages"]):
+                    cells.append(None)
+                    continue
+                a, f = b["curves"]["ages"][k], b["flags"][k]
+                cells.append({"value": fmt(a[key], "pct"), "n_vintages": a["n_vintages"], "loans": f"{a['loans']:,}",
+                              "range": vintage_range(a["vintages"]), "small": f["small_sample"],
+                              "early": pif and f["pif_timing_unreliable"]})
+            rows.append({"age": k, "cells": cells})
+        measures.append({"key": key, "title": title, "rows": rows, "pif": pif})
+    chart = {"ages": list(range(top)), "min_loans": ref["settings"]["min_loans"], "pif_dates_from": ref["pif_dates_from"],
+             "lenders": [{"name": c["name"], "color": c["color"],
+                          **({m: [a[m] for a in b["curves"]["ages"]] for m, _, _ in LOAN_AGE_MEASURES} if b else
+                             {m: [] for m, _, _ in LOAN_AGE_MEASURES}),
+                          "loans": [a["loans"] for a in b["curves"]["ages"]] if b else [],
+                          "n_vintages": [a["n_vintages"] for a in b["curves"]["ages"]] if b else [],
+                          "small": [f["small_sample"] for f in b["flags"]] if b else [],
+                          "early": [f["pif_timing_unreliable"] for f in b["flags"]] if b else []}
+                         for c, b in zip(columns, blocks)]}
+    return {"label": ref["label"], "settings_text": ref["settings_text"], "settings": ref["settings"],
+            "pif_dates_from": ref["pif_dates_from"], "min_loans": ref["settings"]["min_loans"],
+            "any_early": any(f["pif_timing_unreliable"] for b in blocks if b for f in b["flags"]),
+            "any_small": any(f["small_sample"] for b in blocks if b for f in b["flags"]),
+            "measures": measures, "chart": chart}

@@ -32,7 +32,61 @@ Loans per vintage: "orig_n" (loans in the triangle's Orig cell; benchmark grid) 
 lender's PerformanceSummary vintage count shown by static_pool); loan_counts={vintage: n} overrides both.
 """
 
+import json
+import os
+
 METHODS = ("weighted_observed", "simple_average")
+
+# Methodology settings (defaults = the recommended, still provisional, choices). Overridable without code changes by
+# the environment variable FBX_LOAN_AGE_SETTINGS, a JSON object with any of these keys, e.g.
+#   FBX_LOAN_AGE_SETTINGS='{"method": "simple_average", "include_partial": true, "first_vintage": 2005}'
+# Unknown keys and invalid values are refused (SettingsError) - never silently ignored.
+SETTINGS = {"method": "weighted_observed", "include_partial": False, "min_loans": 10, "first_vintage": None,
+            "last_vintage": None, "max_age": None}
+SETTINGS_ENV = "FBX_LOAN_AGE_SETTINGS"
+PROVISIONAL_LABEL = "Provisional \u2014 methodology pending client confirmation"
+
+
+class SettingsError(ValueError):
+    """An invalid FBX_LOAN_AGE_SETTINGS value."""
+
+
+def _int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def parse_settings(text=None):
+    """Effective settings: SETTINGS overridden by the JSON object `text` (default: the FBX_LOAN_AGE_SETTINGS
+    environment variable; unset or empty = the defaults). Raises SettingsError with the reason when invalid."""
+    text = os.environ.get(SETTINGS_ENV, "") if text is None else text
+    out = dict(SETTINGS)
+    if not text.strip():
+        return out
+    try:
+        over = json.loads(text)
+    except ValueError as e:
+        raise SettingsError(f"{SETTINGS_ENV} is not valid JSON: {e}") from None
+    if not isinstance(over, dict):
+        raise SettingsError(f"{SETTINGS_ENV} must be a JSON object, e.g. {{\"method\": \"simple_average\"}}")
+    unknown = sorted(set(over) - set(SETTINGS))
+    if unknown:
+        raise SettingsError(f"{SETTINGS_ENV}: unknown setting(s) {', '.join(unknown)}; allowed: {', '.join(SETTINGS)}")
+    for k, v in over.items():
+        if k == "method" and v not in METHODS:
+            raise SettingsError(f"{SETTINGS_ENV}: method must be one of {', '.join(METHODS)} (got {v!r})")
+        if k == "include_partial" and not isinstance(v, bool):
+            raise SettingsError(f"{SETTINGS_ENV}: include_partial must be true or false (got {v!r})")
+        if k == "min_loans" and not (_int(v) and v >= 0):
+            raise SettingsError(f"{SETTINGS_ENV}: min_loans must be a whole number >= 0 (got {v!r})")
+        if k in ("first_vintage", "last_vintage") and v is not None and not (_int(v) and 1900 <= v <= 2100):
+            raise SettingsError(f"{SETTINGS_ENV}: {k} must be null or a year (got {v!r})")
+        if k == "max_age" and v is not None and not (_int(v) and v >= 0):
+            raise SettingsError(f"{SETTINGS_ENV}: max_age must be null or a whole number >= 0 (got {v!r})")
+    out.update(over)
+    if out["first_vintage"] is not None and out["last_vintage"] is not None and out["first_vintage"] > out["last_vintage"]:
+        raise SettingsError(f"{SETTINGS_ENV}: first_vintage ({out['first_vintage']}) is after last_vintage "
+                            f"({out['last_vintage']})")
+    return out
 
 
 def cumulative_mm(v, years, through):
@@ -85,3 +139,38 @@ def pooled_curves(sp, method="weighted_observed", include_partial=False, min_loa
             "vintages_in_range": [v["year"] for v in vint],
             "prepay_curve": [a["prepay_pct"] for a in ages], "loss_curve": [a["loss_pct"] for a in ages],
             "ages": ages}
+
+
+def settings_text(cfg, last_observed_year):
+    """The settings in plain words (shown under the figures)."""
+    parts = ["Weighted by original amount" if cfg["method"] == "weighted_observed"
+             else "Simple average of the vintages' own curves (every vintage counts equally)"]
+    parts.append(f"partial year {last_observed_year} counted as observed" if cfg["include_partial"] else
+                 "only vintages observed through the end of each year; partial year excluded")
+    fv, lv = cfg["first_vintage"], cfg["last_vintage"]
+    parts.append("all vintages" if fv is None and lv is None else f"vintages {fv if fv is not None else 'earliest'}"
+                 f"\u2013{lv if lv is not None else 'latest'} only")
+    parts.append(f"ages with fewer than {cfg['min_loans']} loans flagged as small samples")
+    if cfg["max_age"] is not None:
+        parts.append(f"ages up to {cfg['max_age']} years")
+    return "; ".join(parts) + "."
+
+
+def panel(sp, cfg=None, pif_dates_from=None):
+    """Display block for one static-pool result (the dashboard payload's "static_pool"): pooled_curves with the
+    effective settings, unchanged under "curves", plus the provisional marker, the settings used (and in plain words)
+    and per-age flags. small_sample = below_min_loans; pif_timing_unreliable = a contributing vintage was disbursed
+    before pif_dates_from (the release dates every earlier payoff in that year). Display only: never stored."""
+    if not sp or "vintages" not in sp:
+        return None
+    cfg = parse_settings() if cfg is None else cfg
+    pf = pif_dates_from or sp.get("pif_dates_from") or 2005
+    curves = pooled_curves(sp, **cfg)
+    flags = []
+    for a in curves["ages"]:
+        early = [v for v in a["vintages"] if v < pf]
+        flags.append({"small_sample": a["below_min_loans"], "pif_timing_unreliable": bool(early),
+                      "pre_pif_vintages": len(early)})
+    return {"provisional": True, "label": PROVISIONAL_LABEL, "settings": cfg,
+            "settings_text": settings_text(cfg, curves["last_observed_year"]), "pif_dates_from": pf,
+            "curves": curves, "flags": flags}

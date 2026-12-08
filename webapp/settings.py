@@ -77,3 +77,10 @@ def check_app_data_location():
         d = d.resolve()
         if APP_DATA_DIR == d or d in APP_DATA_DIR.parents:
             raise SystemExit(f"FBX_APP_DATA ({APP_DATA_DIR}) must not be inside protected folder {d}.")
+
+
+# Methodology awaiting client confirmation (Stream B: cumulative prepayment / loss by loan age, webapp/loan_age.py).
+# OFF by default and in production: every page, payload, saved analysis, audit download and workbook is then exactly
+# as without the feature. "1" shows the provisional figures on the live dashboard and Compare Lenders only; they are
+# never stored in a saved analysis or an audit download.
+ENABLE_PENDING_METHODOLOGY = os.environ.get("FBX_ENABLE_PENDING_METHODOLOGY", "0") == "1"
