@@ -137,7 +137,8 @@ def test_pooled_equals_the_displayed_curve_and_suppression():
     assert all(c["reason"] != "partial_year" for c in pooled)
 
 
-def test_display_payload_is_a_copy_and_needs_a_static_pool():
+def test_display_payload_is_a_copy_and_needs_a_static_pool(monkeypatch):
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)   # R-17 is shown only with the approved switch on
     payload = {"criteria": {"as_of": "2022-09-30"}, "static_pool": SYN, "prepayment": {"cumulative": [1]}}
     before = json.dumps(payload)
     shown = I.display_payload(payload)
@@ -147,6 +148,15 @@ def test_display_payload_is_a_copy_and_needs_a_static_pool():
     assert shown["static_pool"] is payload["static_pool"] and shown["prepayment"] is payload["prepayment"]
     for x in ({"empty": True}, {"criteria": {}}, {"static_pool": None}, {"static_pool": {"vintages": []}}):
         assert I.display_payload(x) is x
+
+
+def test_share_within_rounding_of_the_bounds_is_the_bound():
+    """A fully paid-off vintage whose summed yearly shares reach 1.0000000000000002 is 100%, not an invalid share."""
+    assert I.cpr(1.0000000000000002, 13) == (1.0, None)
+    assert I.cpr(1.0, 13) == (1.0, None)
+    assert I.cpr(-1e-16, 3) == (0.0, None)
+    assert I.cpr(1 + 1e-9, 3) == (None, "invalid_share")
+    assert I.cpr(-1e-9, 3) == (None, "invalid_share")
 
 
 def test_prepayments_cumulative_table_is_unchanged():

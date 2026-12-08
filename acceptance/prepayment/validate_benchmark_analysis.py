@@ -76,7 +76,7 @@ def main():
             bad.append(f"{name} {detail}")
 
     # 2. all_sba totals = grid totals
-    s_all = BA.section(g, [], dict(BA.SETTINGS, population="all_sba"))
+    s_all = BA.section(g, [], BA.validate({"population": "all_sba"}), q4=True)
     t = grid_totals(g)
     tri = s_all["triangle"]
     sums = {"orig": sum(r["orig_mm"] for r in tri) * 1e8, "orig_n": sum(r["orig_n"] for r in tri),
@@ -106,15 +106,16 @@ def main():
         lists = S.build_lists(rows)
         labels = [x[0] for x in lists["sectors"]] + ([C.NA_SECTOR] if lists["na"] else [])
         as_of = S.snapshot_as_of(lists["as_of_values"], GB.period_date(folder.name))
+        labels_live = [x for x in labels if x != C.NA_SECTOR and x.strip()]
         lr = {"lender": f"{name} {state} {cert}", "industries": len(labels), "options": []}
         pp = PP.panel(rows, as_of, PP.release_grid(folder, progress=lambda *_: None))
         check(f"{cert} industries = prepayment benchmark", pp["benchmark"]["industries"] == len(labels))
         for measure in BA.LIQUIDATION_MEASURES:
             for method, partial in (("weighted_observed", False), ("simple_average", True)):
-                st = dict(BA.SETTINGS, liquidation_measure=measure, loan_age_method=method,
-                          loan_age_include_partial=partial)
-                sec = BA.section(g, labels, st)
-                direct = BSP.benchmark_triangle(g, labels)
+                st = dict(BA.validate({"liquidation_measure": measure}), loan_age=dict(LA.SETTINGS, method=method, include_partial=partial))
+                sec = BA.section(g, labels_live, st, na_excluded=True, q4=True)
+                check(f"{cert} live industries exclude N/A", sec["population"]["industry_list"] == sorted(labels_live))
+                direct = BSP.benchmark_triangle(g, labels_live)
                 dv = sorted(direct["vintages"], key=lambda v: -v["year"])
                 check(f"{cert} triangle order", [r["year"] for r in sec["triangle"]] == [v["year"] for v in dv])
                 cells = 0
@@ -128,8 +129,8 @@ def main():
                     check(f"{cert} {v['year']} co%", near(r["co_pct"], co / o) and near(r["co_pct"], v["co_cum"]))
                     check(f"{cert} {v['year']} severity", near(r["severity"], co / co_o if co_o else None))
                 pc = LA.pooled_curves(direct, method=method, include_partial=partial, min_loans=10)
-                check(f"{cert} loan age", sec["loan_age"]["prepay_curve"] == pc["prepay_curve"]
-                      and sec["loan_age"]["loss_curve"] == pc["loss_curve"])
+                check(f"{cert} loan age", sec["loan_age"]["curves"]["prepay_curve"] == pc["prepay_curve"]
+                      and sec["loan_age"]["curves"]["loss_curve"] == pc["loss_curve"])
                 lr["options"].append({"liquidation_measure": measure, "method": method, "include_partial": partial,
                                       "triangle_values": cells, "ages": len(pc["ages"]),
                                       "sba_loans": sec["population"]["loans"],

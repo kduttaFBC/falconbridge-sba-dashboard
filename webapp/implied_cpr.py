@@ -55,6 +55,9 @@ def partial_year(calendar_year, as_of):
     return calendar_year == as_of.year and (as_of.month, as_of.day) != (12, 31)
 
 
+SHARE_TOLERANCE = 1e-12
+
+
 def cpr(share, k, orig=1.0, partial=False):
     """(implied CPR, reason code) for one cell; the CPR is None exactly when a reason is given."""
     if k <= 0:
@@ -63,7 +66,16 @@ def cpr(share, k, orig=1.0, partial=False):
         return None, "partial_year"
     if orig is None or not orig > 0 or share is None:
         return None, "no_originations"
-    if not isinstance(share, (int, float)) or not math.isfinite(share) or share < 0 or share > 1:
+    if not isinstance(share, (int, float)) or not math.isfinite(share):
+        return None, "invalid_share"
+    # Floating-point rounding only: a share built from summed yearly percentages can land a few ulps outside [0, 1]
+    # (e.g. 1.0000000000000002 for a fully paid-off vintage). Within SHARE_TOLERANCE it is the boundary value; any
+    # larger excursion is a genuinely invalid share.
+    if -SHARE_TOLERANCE <= share < 0:
+        share = 0.0
+    elif 1 < share <= 1 + SHARE_TOLERANCE:
+        share = 1.0
+    if share < 0 or share > 1:
         return None, "invalid_share"
     return 1.0 - (1.0 - share) ** (1.0 / k), None
 

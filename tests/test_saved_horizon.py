@@ -168,6 +168,7 @@ def test_integrity_refuses_a_record_whose_basis_or_job_does_not_match():
 
 
 def test_version_change_is_shown_and_figures_are_not_recalculated(monkeypatch):
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)   # display-derived blocks need the approved switch
     aid = saved_id(save(ABC, horizon="5y", hpin="2021-10-01..2026-09-30"))
     stored = SV.load(aid)["payload"]
     cur = dict(AN.current_versions())

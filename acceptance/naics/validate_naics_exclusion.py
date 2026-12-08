@@ -127,9 +127,9 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     from webapp import settings
-    settings.ENABLE_PENDING_METHODOLOGY = True                     # this process only: the provisional views
+    assert settings.APPROVED_METHODOLOGY and not settings.ENABLE_PENDING_METHODOLOGY
     from webapp import analysis as AN, generator_bridge as GB, naics_exclusion as NX
-    assert NX.NAICS_SETTINGS == NX.DEFAULTS, "run with the default FBX_NAICS_SETTINGS"
+    assert NX.effective_settings() == NX.DEFAULTS, "run with the default FBX_NAICS_SETTINGS"
     report, diffs, n = {}, [], [0]
 
     def check(tag, got, want):
@@ -212,7 +212,7 @@ def main():
                      f"{sum(v['orig'] for _, v in top[:5]) / cls_orig * 100:.2f}%; {len(top):,} industries with loans.")
         check(f"{L} insights line", line, want_line)
         recl = next(ln["text"] for ln in d["insights"]["groups"]["total"]["lines"]
-                    if ln["label"] == "Industry analysis (provisional)")
+                    if ln["label"] == NX.INSIGHT_LABEL)
         check(f"{L} insights reconcile line", recl, f"{NX.LABEL}. " + NX.reconcile_text(
             ex_l, ex_g, len(rows), sum(num(r["GrossApproval"]) for r in rows), NX.DEFAULTS))
         report[L] = {"eligible_loans": len(rows), "eligible_gross": sum(num(r["GrossApproval"]) for r in rows),

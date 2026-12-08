@@ -262,7 +262,7 @@
       </div>
       <p class="limit" id="la-limit" hidden></p>
     </section>{% endif %}
-{% if payload.implied_cpr %}
+{%- if payload.implied_cpr %}
     <section class="card" id="cpr-card"><style>#cpr-card .tag-s.la-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #cpr-card tr.cpr-pool td { border-top: 2px solid var(--line); font-weight: 600; } #cpr-card td .why { font-weight: 400; font-size: 11px; } #cpr-card h3 { margin: 14px 0 6px; }</style>
       <div class="sec-head"><h2>Implied CPR by loan age</h2></div>
       <p class="fine" id="cpr-sub"></p>
