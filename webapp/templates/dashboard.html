@@ -5,7 +5,7 @@
 {% set c = payload.criteria %}
 {% set hz = c.horizon if c.horizon else none %}
 {% set hzf = hz and hz.filter %}
-{% set frozen = payload.empty %}
+{% set frozen = payload.empty %}{% set cre = payload.provisional_cre %}
 {% set jbase = ("loans approved " ~ hz.start ~ " to " ~ hz.end) if hzf else "full history" %}
 {% set jfyb = ("loans approved " ~ ([hz.start, "1999-10-01"]|max) ~ " to " ~ hz.end) if hzf else "FY2000 onward" %}
 {% macro hidden(f, with_horizon=true) %}
@@ -160,9 +160,13 @@
       <span class="muted">the directly comparable measure &middot; {{ jfyb if hzf else "loans approved FY2000 onward" }}</span></div>
     <div class="tiles" id="dtiles"></div>
     <p class="fine caveat" id="tiles-caveat"></p>
-    <p class="fine">Bank rates for Standard and Small use the bank threshold split, an enhancement beyond FalconBridge's
+{% if cre %}    <p class="fine">Bank rates for Standard and Small use the bank threshold split, an enhancement beyond FalconBridge's
+      original workbook. FalconBridge's method does not split the bank by loan term; the bank Non-CRE and CRE rates use
+      the benchmark's own term rule (TermInMonths &gt; {{ cre.term_months }} = CRE).</p>
+    <p class="fine provisional" id="cre-note"><strong>{{ cre.label }}.</strong>
+      {{ cre.disclosure }}. {{ cre.defaults_basis }} {{ cre.benchmark_note }}</p>{% else %}    <p class="fine">Bank rates for Standard and Small use the bank threshold split, an enhancement beyond FalconBridge's
       original workbook. The bank is not split by loan term in FalconBridge's method, so Non-CRE and CRE show the SBA
-      benchmark only.</p>
+      benchmark only.</p>{% endif %}
   </section>
   <p class="fine sec-note">Securitization data (FalconBridge loan tape: unguaranteed balances, WALA, credit and SBSS scores) is
     not available from SBA FOIA data and is not shown. SBA benchmark: PRELIMINARY.</p>
@@ -269,7 +273,7 @@
     <section class="card"><div class="sec-head"><h2>% Cum. Defaulted: bank vs SBA benchmark groups</h2>
       <span class="muted">primary comparable measure</span></div><div id="t-groups"></div></section>
     <section class="card"><div class="sec-head"><h2>% Cum. Defaulted by vintage</h2>
-      <div class="seg small" id="bgsel"><button type="button" data-g="total">All SBA 7(a)</button><button type="button" data-g="above">Standard</button><button type="button" data-g="below">Small</button></div></div>
+      <div class="seg small" id="bgsel"><button type="button" data-g="total">All SBA 7(a)</button><button type="button" data-g="above">Standard</button><button type="button" data-g="below">Small</button>{% if cre %}<button type="button" data-g="noncre">{{ cre.names.noncre }}</button><button type="button" data-g="cre">{{ cre.names.cre }}</button>{% endif %}</div></div>
       <div class="cv" id="b-chart-wrap"><canvas id="c-bvint"></canvas></div><p class="fine" id="b-chart-note"></p></section>
     <section class="card"><div class="sec-head"><h2>Industry comparison</h2><span class="muted" id="bi-sub"></span></div><div id="t-bind"></div></section>
   </div>
@@ -280,7 +284,11 @@
       same rule (GrossApproval rounded to whole dollars &gt; ${{ "{:,}".format(c.threshold) }}) to the bank's loans; the bank's
       original portfolio measures are on the Executive Portfolio screen. Workbook sheet: Threshold_Analysis.</p>
     <div class="seg small" id="hsel"><button type="button" data-h="full">{{ "Selected period" if hzf else "Full history" }}</button><button type="button" data-h="fy2000">{{ "Selected period, FY2000 onward" if hzf else "FY2000 onward" }}</button></div>
-    <div id="t-split"></div></details>{% if payload.benchmark_static_pool %}
+    <div id="t-split"></div></details>{% if cre %}
+  <details class="card enh" id="cre-split"><summary><h2 class="inline-h">Bank loan term split</h2> <span class="badge">Provisional</span></summary>
+    <p class="fine"><strong>{{ cre.label }}.</strong> {{ cre.disclosure }}. Non-CRE + CRE = all loans for every count and
+      amount. Not in the Excel workbook, the audit downloads or saved analyses.</p>
+    <div id="t-cresplit"></div></details>{% endif %}{% if payload.benchmark_static_pool %}
   <style>#bsp-card .bsp-block { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; } #bsp-card .bsp-block h3 { margin: 4px 0 6px; } #bsp-card .tag-w { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #bsp-card .tag-i { color: var(--accent); border-color: var(--accent); }</style>
   <details class="card enh" id="bsp-card"><summary><h2 class="inline-h">SBA static pool (provisional)</h2> <span class="badge">Provisional &mdash; methodology pending client confirmation</span>
     <span class="muted">SBA benchmark triangles, loan age, liquidation and charge-offs</span></summary>
@@ -518,7 +526,7 @@
         : '<div class="t-bank muted">Bank: no matching loans</div>';
       const d = isNum(x.diff) ? `<div class="t-diff">${pp(x.diff)} ${dir(x.diff)}</div>` : "";
       return `<div class="tile"><div class="t-name">${esc(x.name)}</div><div class="t-val">${x.sba_loans ? pct(x.sba_cum_def) : "n/a"}</div>
-        <div class="muted small">SBA, ${int(x.sba_loans)} loans</div>${bank}${d}</div>`;
+        <div class="muted small">SBA, ${int(x.sba_loans)} loans</div>${bank}${d}{% if cre %}${x.provisional ? '<div class="t-prov muted small">Provisional (term proxy)</div>' : ""}{% endif %}</div>`;
     }).join("");
   }
 
@@ -822,14 +830,14 @@
         P.default_line.map((x) => ({cells: [esc(x.name), int(x.sba_loans), x.sba_loans ? pct(x.sba_cum_def) : "n/a",
           x.bank_loans === null ? "–" : int(x.bank_loans), x.bank_loans === null ? "not split by term" : x.bank_loans ? pct(x.bank_cum_def) : "No matching loans",
           isNum(x.diff) ? `${pp(x.diff)} <span class="dir">${dir(x.diff)}</span>` : "–"], cls: x.group === "total" ? "hl" : ""})), "groups") +
-        `<p class="fine">Bank Standard / Small rates use the bank threshold split at ${T} (enhancement). Differences are arithmetic differences of the rates, not tests of statistical significance.` +
+        `<p class="fine">Bank Standard / Small rates use the bank threshold split at ${T} (enhancement).{% if cre %} Bank Non-CRE / CRE: ${esc(P.provisional_cre.label)}; ${esc(P.provisional_cre.disclosure)}.{% endif %} Differences are arithmetic differences of the rates, not tests of statistical significance.` +
         (fy.loans < 30 ? " Limited data: fewer than 30 bank loans." : "") + "</p>" +
         (ageCaveat() ? `<p class="fine caveat">${esc(ageCaveat())}</p>` : "");
       document.querySelectorAll("#bgsel button").forEach((b) => b.classList.toggle("on", b.dataset.g === bg));
       const bv = Object.fromEntries(B.fy2000[bg].vintage.map((r) => [r.year, r])), sv = BM[bg].vintage, yrs = sv.map((r) => r.year);
       const enough = I.groups[bg].sufficiency.fy2000_trend;
       document.getElementById("b-chart-wrap").hidden = !enough;
-      document.getElementById("b-chart-note").textContent = enough ? (bg === "total" ? "" : "Bank series uses the bank threshold split (enhancement).") + pyNote() : "Vintage trend not shown: fewer than 3 vintages with bank loans in this group.";
+      document.getElementById("b-chart-note").textContent = enough ? (bg === "total" ? "" : {% if cre %}(bg === "noncre" || bg === "cre") ? `Bank series: ${P.provisional_cre.label}. ${P.provisional_cre.disclosure}.` : {% endif %}"Bank series uses the bank threshold split (enhancement).") + pyNote() : "Vintage trend not shown: fewer than 3 vintages with bank loans in this group.";
       if (enough) chart("c-bvint", "line", yrs, [
         line(C.bank_name + ` (${FYB})`, yrs.map((y) => bv[y] && bv[y].loans ? num(bv[y].cum_def) : null), BLUE, false, yrs.map((y) => bv[y] && bv[y].loans ? int(bv[y].loans) + " loans" : "no bank loans")),
         line(BM[bg].name === "All SBA 7(a)" ? "All SBA 7(a)" : `SBA ${BM[bg].name}`, sv.map((r) => r.loans ? num(r.cum_def) : null), GREY, true, sv.map((r) => int(r.loans) + " SBA loans"))], {fmt: pct});
@@ -841,7 +849,7 @@
           pct(r.bank_cum_loss), r.sba_loans ? pct(r.sba_cum_loss) : "–"]}))) + (ageCaveat() ? `<p class="fine caveat">${esc(ageCaveat())} Industry rates mix vintages in the same way.</p>` : "")
         : '<p class="muted">No matching loans in this group.</p>';
     }
-    const G = [["total", "All SBA 7(a)"], ["above", "Standard (> " + T + ")"], ["below", "Small (≤ " + T + ")"], ["noncre", "Non-CRE"], ["cre", "CRE"]];
+    const G = [["total", "All SBA 7(a)"], ["above", "Standard (> " + T + ")"], ["below", "Small (≤ " + T + ")"], ["noncre", {% if cre %}esc(BM.noncre.name){% else %}"Non-CRE"{% endif %}], ["cre", {% if cre %}esc(BM.cre.name){% else %}"CRE"{% endif %}]];
     const M = [["# of Loans Orig.", "loans", int], ["Orig. Bal. ($)", "orig", money], ["Average Balance ($)", "avg", money], ["Est. # of Loans Outstanding", "active", int],
       ["Est. Orig. Bal. of loans Outstanding ($)", "active_orig", money], ["# of Loans Defaulted", "chgoff", int], ["% Cum. Defaulted", "cum_def", pct, "hl"],
       ["% Loss Severity †", "severity", pct], ["% Cum. Loss †", "cum_loss", pct], ["PURCH(NOT C/O) (%)", "purch_pct", pct]];
@@ -855,7 +863,10 @@
     const HG = [["above", "Above " + T], ["below", "At or below " + T], ["total", "All loans"]];
     document.getElementById("t-split").innerHTML = table([hist === "full" ? `Bank, ${BASE}` : `Bank, ${FYB}`].concat(HG.map((x) => x[1])),
       SM.map(([l, k, f, cls]) => ({cells: [l].concat(HG.map(([g]) => B[hist][g].total.loans ? f(B[hist][g].total[k]) : "No matching loans")), cls})));
-  }
+{% if cre %}    const CG = [["noncre", P.provisional_cre.names.noncre], ["cre", P.provisional_cre.names.cre], ["total", "All loans"]];
+    document.getElementById("t-cresplit").innerHTML = table([hist === "full" ? `Bank, ${BASE}` : `Bank, ${FYB}`].concat(CG.map((x) => esc(x[1]))),
+      SM.map(([l, k, f, cls]) => ({cells: [l].concat(CG.map(([g]) => B[hist][g].total.loans ? f(B[hist][g].total[k]) : "No matching loans")), cls})));
+{% endif %}  }
 
   // ------------------------------------------------------------ Methodology & Reports
   function reports() {
@@ -868,7 +879,8 @@
       "Bank portfolio measures use the bank's full history; benchmark comparisons use the bank's loans approved FY2000 onward, the benchmark's population.",
       `Threshold ${T}: Standard / above = GrossApproval rounded to whole dollars greater than the threshold; Small / at or below = the rest. The same threshold is used in the Excel workbook.`,
       "The bank loan size split is an enhancement beyond FalconBridge's original workbook; FalconBridge applies the threshold to the benchmark only.",
-      "SBA benchmark: PRELIMINARY industry-matched benchmark (FalconBridge's SBA Orig_v2 method), subject to FalconBridge's confirmation.",
+{% if cre %}      `<strong>${esc(P.provisional_cre.label)}.</strong> ${esc(P.provisional_cre.disclosure)}. ${esc(P.provisional_cre.defaults_basis)} ${esc(P.provisional_cre.benchmark_note)}`,
+{% endif %}      "SBA benchmark: PRELIMINARY industry-matched benchmark (FalconBridge's SBA Orig_v2 method), subject to FalconBridge's confirmation.",
       "Excluded: LIQUID (%) (template formula flagged; no LIQUID status in this release) and template cells flagged for review in Benchmark_Notes.",
       "Est. # of Loans Outstanding and Est. Orig. Bal. of loans Outstanding are original amounts, not current principal.",
       "Avg. Loan Age averages active loans with a valid age only (first disbursement on or before the reporting date; 0 months is valid). Loans disbursed after the reporting date, or with a missing or invalid date, are excluded and counted under Data quality exceptions; n/a when no active loan has a valid age.",

@@ -71,6 +71,9 @@ SHEETS_TO_REMOVE = ("Sheet1", "ChargeOffsByVintage_Sec")   # FinWise loan tape /
 BENCHMARK_FIRST_FY = 2000            # Orig_v2 loads the FY2000-FY2009, FY2010-FY2019 and FY2020-Present files
 BENCHMARK_STANDARD_MIN = 350000      # Standard: GrossApproval > 350,000 ("GT 350K"); Small: the rest
 BENCHMARK_CRE_MIN_TERM = 120         # CRE: TermInMonths > 120 ("GT 10 Yrs"); Non-CRE: the rest
+# Stream D (pending client confirmation, off in production): term thresholds the provisional bank CRE / Non-CRE split
+# accepts. 120 = the confirmed rule above; 180 = 15 years. benchmark.is_cre is the single classifier for both sides.
+CRE_TERM_CHOICES = (120, 180)
 BENCHMARK_FIRST_VINTAGE = 1999       # first vintage row with benchmark formulas in the template (rows 29-56)
 SH_BENCH_NOTES = "Benchmark_Notes"
 
