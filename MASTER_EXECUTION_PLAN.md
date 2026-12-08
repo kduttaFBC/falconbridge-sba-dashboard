@@ -116,8 +116,8 @@ Base for all work: production `78e5a88`. Each stream works on its own branch and
 
 | ID | Priority / area | Requirement | Type | Status |
 |---|---|---|---|---|
-| R-1 | P1 Static pool, Workbook tables | Prepayment table (PIF by vintage × PIF year): newest vintage first | Presentation | **Done on `workbook-tables-descending`, validated** (§8.4) |
-| R-2 | P1 Static pool, Workbook tables | Loss table (gross charge-offs by vintage × charge-off year): newest vintage first | Presentation | **Done, validated** |
+| R-1 | P1 Static pool, Workbook tables | Prepayment table (PIF by vintage × PIF year): newest vintage first | Presentation | **In production** (`fe09d16`, 2026-12-08) |
+| R-2 | P1 Static pool, Workbook tables | Loss table (gross charge-offs by vintage × charge-off year): newest vintage first | Presentation | **In production** (`fe09d16`, 2026-12-08) |
 | R-3 | P2 Compare Lenders | Cumulative prepayment by loan age | New analysis (reuses static-pool curves) | Needs Q-2 |
 | R-4 | P2 Compare Lenders | Cumulative loss by loan age | New analysis (reuses static-pool curves) | Needs Q-2 |
 | R-5 | P3 Industry analysis | Exclude missing and N/A NAICS from industry analysis; overall portfolio totals preserved | Display scope | Needs Q-1 |
@@ -227,3 +227,4 @@ Independent validation: the integration and gates are run by a reviewer that did
 | 2026-12-08 | Streams B and C dashboard integration started on their branches behind `FBX_ENABLE_PENDING_METHODOLOGY` (off by default; provisional figures not stored in saved analyses or audit downloads). Stream D (bank CRE / Non-CRE, 120 or 180 months) authorized and started. |
 | 2026-12-08 | R-2026-12-07 checklist closed (items 11 and 13). `fe09d16` (Workbook tables newest first) pushed to main for deployment; rollback target `78e5a88`. |
 | 2026-12-08 | Streams B/C: two pre-2005 indicators and minimum contributing vintages (5, setting) directed; consolidated integration and regression plan added (§8.6). |
+| 2026-12-08 | **`fe09d16` deployed** (Render, manual, live 2026-12-08 01:13 UTC / Dec 7 5:13 PM PT; manifest verified). Post-deployment: `/healthz` ok; deployed template confirmed; both Workbook tables on six lender views (UBB full and 10-year, Bank of Hope, US Metro, FinWise, Shoreham; % and $mm; 21,842 cells) equal the `78e5a88` production captures in reverse order, rows strictly newest first, headers unchanged: PASS. Rollback target `78e5a88`. |
