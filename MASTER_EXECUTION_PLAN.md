@@ -335,6 +335,17 @@ Plus one page: the population filter form and its results, reusing the dashboard
 
 Prerequisite: release R-2026-12-08b (approved loan-age methodology and R-17) deployed first, since the population page reuses it. Decisions needed before A: Q-14 (default: validated calendar-year loan age), Q-17, Q-18, Q-20 (defaults: rounded GrossApproval, inclusive bounds, TermInMonths, CRE > 120, unchanged eligibility rules). Q-15 only for D, Q-19 only for E, Q-13 only for G; Q-16 answered by FP-1 as pooled (side by side stays in Compare).
 
+**Owner approval 2026-12-08: Phases A, B and C**, to start only after release R-2026-12-08b is deployed and validated. Conditions:
+1. The population filter is a reusable application component (one module and one shared form partial), not page-specific code.
+2. Historical performance horizons use FirstDisbursementDate.
+3. Loan amount filters use the actual original GrossApproval (not rounded), with inclusive bounds. Where a comparison involves the existing threshold groups (which round to whole dollars), loans at a boundary are listed explicitly.
+4. Approved eligibility rules and the CRE classification (TermInMonths > 120) are preserved.
+5. N/A and missing NAICS can be included or excluded; their counts are always displayed.
+6. Validated calculations and charts are reused, not re-implemented.
+7. Existing and new results are compared on identical loan populations and identical date criteria.
+8. Performance is validated within the existing 2 GB Render allocation (§6.1 criteria).
+Phase A must pass its validation before Phase B starts. Deferred: expanded exports (E), saved population analyses (F), password protection (D-1), activity tracking (T-1). No deployment without authorization.
+
 ### 9.6 Client questions
 
 | Q | Question |
@@ -367,3 +378,4 @@ Prerequisite: release R-2026-12-08b (approved loan-age methodology and R-17) dep
 | 2026-12-08 | Client methodology decisions received (Q-1, Q-2, Q-3, Q-5, Q-9; Q-4 open). R-17 Implied CPR added. Release R-2026-12-08b started (§8.7); `release-2026-12-08` reconciled against `e2da3f8`. |
 | 2026-12-08 | Flexible loan population analysis (FP-1..FP-6, FA-1..FA-4) assessed (§9): architecture, traceability, plan, questions Q-13..Q-20. Not started pending approval. Password protection deferred; activity audit history a separate track. |
 | 2026-12-08 | §9.5 revised: minimum-change plan (loan table, filter, aggregator, one page), core ~1 week; exports, saved populations, FD horizon on lender dashboards and activity history as separate tracks. Not started. |
+| 2026-12-08 | Owner approved population analysis Phases A, B, C (conditions §9.5), starting after R-2026-12-08b is deployed and validated; A validated before B. |
