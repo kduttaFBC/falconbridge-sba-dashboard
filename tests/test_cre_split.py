@@ -24,7 +24,7 @@ from webapp import generator_bridge as GB
 from webapp import settings
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE_COMMIT = "fe09d16"
+BASE_COMMIT = "1034234"   # integration base (was fe09d16 on the stream branch)
 P = "20260630"
 US_METRO = ("US Metro Bank", "CA", "58310")
 FINWISE = ("FinWise Bank", "UT", "35323")

@@ -175,6 +175,8 @@ def compute(period, sel, threshold, h=None, provisional=None):
         h = h or horizon(period)
         key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold) + HZ.key(h)
         base = _lru(_result_cache, key, lambda: _compute(period, sel, threshold, h), 8)
+        if provisional is False:             # integration: no provisional section of any stream (C's key included)
+            return BA.strip(base)
         months = cre_months(provisional)
         if months is None or base.get("empty"):
             return base

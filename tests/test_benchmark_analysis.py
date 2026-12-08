@@ -211,15 +211,16 @@ def real(tmp_path_factory):
     saved_flag = settings.ENABLE_PENDING_METHODOLOGY
     try:
         settings.ENABLE_PENDING_METHODOLOGY = False
-        AN._result_cache.clear()
+        AN._result_cache.clear(); AN._cre_cache.clear()
         off = AN.compute(SEL[0], sel, t)
         settings.ENABLE_PENDING_METHODOLOGY = True
-        AN._result_cache.clear()
+        AN._result_cache.clear(); AN._cre_cache.clear()
         on = AN.compute(SEL[0], sel, t)
+        on_confirmed = AN.compute(SEL[0], sel, t, provisional=False)
     finally:
         settings.ENABLE_PENDING_METHODOLOGY = saved_flag
-        AN._result_cache.clear()
-    return {"sel": sel, "t": t, "off": off, "on": on}
+        AN._result_cache.clear(); AN._cre_cache.clear()
+    return {"sel": sel, "t": t, "off": off, "on": on, "on_confirmed": on_confirmed}
 
 
 def test_flag_off_no_key_flag_on_other_keys_unchanged(real):
@@ -227,7 +228,10 @@ def test_flag_off_no_key_flag_on_other_keys_unchanged(real):
     assert BA.PAYLOAD_KEY not in off
     sec = on[BA.PAYLOAD_KEY]
     assert sec["provisional"] is True and "error" not in sec
-    assert json.dumps(BA.strip(on), default=str) == json.dumps(off, default=str)
+    # integration (Streams B-D merged): the flag also adds Stream D's provisional bank CRE split to the live payload,
+    # so the invariant is checked on the confirmed payload: identical to flag off, without this section
+    assert json.dumps(real["on_confirmed"], default=str) == json.dumps(off, default=str)
+    assert BA.PAYLOAD_KEY not in real["on_confirmed"]
     assert len(json.dumps(sec)) < 150_000
     from webapp import analysis as AN, generator_bridge as GB
     g = BSP.release_grid(GB.periods()[SEL[0]], progress=lambda *_: None)
@@ -253,7 +257,7 @@ def _render(source, payload):
 
 def test_dashboard_html_flag_off_equals_fe09d16_template(real):
     try:
-        base = subprocess.run(["git", "show", "fe09d16:webapp/templates/dashboard.html"], cwd=ROOT, check=True,
+        base = subprocess.run(["git", "show", "1034234:webapp/templates/dashboard.html"], cwd=ROOT, check=True,
                               capture_output=True, text=True).stdout
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git history of fe09d16 not available")

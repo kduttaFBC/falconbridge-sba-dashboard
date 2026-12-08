@@ -134,7 +134,7 @@ def test_min_vintages_suppresses_display_only():
 # ---------------------------------------------------------------- b. flag off: unchanged output
 def _fe09d16_templates():
     try:
-        return {n: subprocess.run(["git", "show", f"fe09d16:webapp/templates/{n}"], cwd=ROOT, capture_output=True,
+        return {n: subprocess.run(["git", "show", f"1034234:webapp/templates/{n}"], cwd=ROOT, capture_output=True,
                                   check=True, text=True).stdout for n in ("dashboard.html", "compare.html")}
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git history with fe09d16 not available")
