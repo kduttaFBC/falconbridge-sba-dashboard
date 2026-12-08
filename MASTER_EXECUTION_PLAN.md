@@ -237,6 +237,103 @@ Independent validation: the integration and gates are run by a reviewer that did
 
 **Validation:** gates I-1 to I-8 (§8.6) repeated independently against `e2da3f8`, with the approved configuration as "on" and the kill switch as "off", plus R-17 recomputed independently. No deployment until the gates pass and the owner authorizes.
 
+## 9. Flexible loan population analysis (client meeting 2026-12-08): assessment, NOT started
+
+Status: **assessment only; no development until the owner approves.** Separate from release R-2026-12-08b (§8.7), which continues unchanged.
+
+### 9.1 Requirements
+
+| ID | Requirement |
+|---|---|
+| FP-1 | Population of all lenders, one lender, or several lenders |
+| FP-2 | Industry selection |
+| FP-3 | Include or exclude missing and N/A NAICS, with their loan count displayed |
+| FP-4 | Original loan amount ranges |
+| FP-5 | All terms, custom term ranges, CRE and Non-CRE |
+| FP-6 | Analysis horizon on FirstDisbursementDate, not ApprovalDate |
+| FA-1 | Loan age = years since first disbursement |
+| FA-2 | Cumulative prepayment and charge-off % by loan age |
+| FA-3 | Implied CPR, individual and pooled vintages, with static pool graphs |
+| FA-4 | Historical performance of the selected population |
+| D-1 | Password protection: **deferred** |
+| T-1 | User activity audit history: **separate track** (not part of FP/FA) |
+
+### 9.2 Date requirement verified against the current code (read-only, `e2da3f8` + `release-2026-12-08`)
+
+| Calculation | Date basis today | Meets the client's date requirement? |
+|---|---|---|
+| Vintage (every view, workbook, benchmark) | Calendar year of FirstDisbursementDate | Yes |
+| Executive "Avg. Loan Age (mths)" (F1) | Months from FirstDisbursementDate to the AsOfDate, active loans with a valid date | Yes |
+| Static pool, loan-age curves, Implied CPR (R-17) | k = calendar year − year of FirstDisbursementDate (year 0 = disbursement year, a partial year) | Base date yes; **unit is calendar-year buckets, not exact anniversaries** (Q-14) |
+| Analysis horizon (`horizon.py`, hz-1.0, approved D1) | **ApprovalDate** cohort, start and end inclusive | **No** — FP-6 asks for FirstDisbursementDate (Q-13) |
+| SBA benchmark FY2000-onward restriction | ApprovalFiscalYear ≥ 2000 | Approval-based; interaction with an FD horizon to decide (Q-13) |
+| Release-wide population arrays (`benchmark.population`) | Holds the FD **year** and the ApprovalDate ordinal, not the FD date | An FD horizon at day precision needs the FD ordinal added |
+
+### 9.3 Architecture assessment
+
+**Reusable**
+- `benchmark.population`: the whole release as compact per-loan arrays (industry, FD year, gross, charge-off, flags, approval ordinal), disk-cached (36.5 MiB file, 20260930). This is the natural base of one central loan table.
+- Single-lender extraction and eligibility (`source_data.extract_bank`, `exclusion_reason`, F4 Date exceptions): unchanged rules for any population.
+- Calculation shapes that already take aggregated inputs: `static_pool` triangle, `loan_age.pooled_curves` (approved), `implied_cpr` (R-17), `prepayment.rates`/`cumulative`, `benchmark_static_pool` grids, CRE term proxy (`benchmark.is_cre`, > 120).
+- NAICS exclusion rules (`naics_exclusion.excluded_name`) and reconciling-line pattern; size threshold rounding (`benchmark.above`).
+- Saved-analysis integrity (source SHA-256, frozen basis, `saved_source_problems`), audit logging (`audit()`), memory guard (`memguard`), one-at-a-time job queue.
+
+**Gaps**
+1. No population specification: every route is keyed by one lender (period, name, state, cert, location IDs) plus threshold and horizon. Compare Lenders shows lenders side by side, never pooled.
+2. No release-wide loan table with lender, term, FD date, payoff and charge-off dates: the population arrays lack lender, TermInMonths, FD ordinal, PIF/CO dates; per-industry grids (prepayment, SBA triangles, term band) are pre-aggregated by industry only, so amount/term/lender filters cannot be applied to them.
+3. Horizon is ApprovalDate-based (approved D1); FD-based selection is new methodology.
+4. Benchmark matching is defined for one lender (industry-matched); undefined for "all lenders" or multi-lender pools.
+5. Saved analyses: schema is per lender; a population analysis needs a new record type with its specification and basis.
+6. Excel: the generated workbook is FalconBridge's per-lender template with the loan list on the FOIA tab; Excel's 1,048,576-row limit makes an all-lender loan-level workbook impossible (~1.9 M records in 20260930). Audit downloads have the same limit and already take up to ~1,200 s (p95) for large lenders.
+7. Performance and memory: no numpy (pure Python); a filter pass over ~1.9 M loans is seconds, not milliseconds; production 2 GB guard with ~1.3 GB idle working-memory budget. A central loan table with the extra fields is estimated at ~60–80 MiB resident; results must be cached by a hash of the specification (bounded LRU).
+
+### 9.4 Requirements traceability matrix
+
+| Req | Existing support | Gap | Planned component | Validation |
+|---|---|---|---|---|
+| FP-1 | One lender (all views); several lenders side by side (Compare); all SBA = benchmark population | Pooled multi-lender and all-lender populations | Population spec + central loan table (P1) | Single-lender pool = existing lender figures exactly |
+| FP-2 | Industry rows per lender; industry-matched benchmark | Industry as a filter | Spec filter (P1) | Industry pool = benchmark per-industry grids exactly |
+| FP-3 | R-5 exclusion with reconciling counts (release R-2026-12-08b) | Toggle per population | Spec flag + count line (P1/P3) | Classified + excluded = total |
+| FP-4 | Threshold groups (> / ≤ one amount) | Arbitrary ranges | Spec range on rounded GrossApproval (P1) | Range at the threshold = existing groups |
+| FP-5 | CRE/Non-CRE (> 120 months, approved); term band cache | Custom term ranges | Spec range on TermInMonths (P1) | CRE + Non-CRE = total |
+| FP-6 | ApprovalDate horizon | FD horizon | FD ordinal in loan table; horizon basis setting (P1) — after Q-13 | Full history = no filter, identical |
+| FA-1 | Calendar-year loan age; F1 months | Exact-years variant only if Q-14 asks | None if calendar-year confirmed | — |
+| FA-2 | Bank and SBA loan-age curves (approved) | Over an arbitrary population | Aggregator to triangle shape (P2) | Equal to existing curves for a single lender / industry |
+| FA-3 | Implied CPR (R-17), static pool charts | Over an arbitrary population | Same functions on the pool triangle (P2/P3) | Formula recomputation |
+| FA-4 | Vintage, status, prepayment, liquidation per lender | Over an arbitrary population | Population results page (P3) | Totals reconcile to selection |
+| Saved | Per-lender records | Population records | New record type (P5) | Reopen identical |
+| Audit / Excel | Per-lender template workbook, per-lender audit | Large pools exceed Excel rows | Aggregate workbook + capped/CSV loan list (P5) — Q-19 | Reconciliation guide |
+| Memory | 2 GB guard, caches | Central table | Measured load test (P6) | §6.1 criteria |
+| D-1 | — | Deferred | — | — |
+| T-1 | `audit()` event log (JSON lines) | History view/reporting | Separate track | — |
+
+### 9.5 Implementation plan (after approval)
+
+| Phase | Scope | Estimate |
+|---|---|---|
+| P0 | Client decisions Q-13 to Q-20 | — |
+| P1 | Population specification (validated, hashed) and central release-wide loan table (extends `benchmark.population`: lender, term, FD ordinal, PIF/CO dates, status group, N/A flag), disk-cached; filter engine | 3 days |
+| P2 | Aggregation from a filtered population to the existing calculation shapes (static pool, loan-age curves, Implied CPR, prepayment/liquidation, vintage/status tables); equality tests vs existing per-lender and benchmark paths | 3 days |
+| P3 | Population builder and results pages (counts incl. N/A, static pool graphs, curves, CPR, disclosures) | 2–3 days |
+| P4 | Benchmark comparison for pools (per Q-15) | 1–2 days |
+| P5 | Saved population analyses; audit download and Excel output for pools (per Q-19) | 3–4 days |
+| P6 | Independent validation gates and memory load test | 2 days |
+
+About 3 weeks sequential; about 2 weeks with P3/P4 and P5 in parallel streams. Existing per-lender pages, workbooks and saved analyses stay unchanged unless Q-13 extends the FD horizon to them.
+
+### 9.6 Client questions
+
+| Q | Question |
+|---|---|
+| Q-13 | FD-based horizon: for the new population analysis only, or replacing the approved ApprovalDate horizon (D1) application-wide (changes existing dashboards, workbooks and the meaning of saved horizons)? How does it combine with the benchmark's FY2000-onward approval restriction? |
+| Q-14 | "Years since first disbursement": keep the validated calendar-year loan age (year 0 = disbursement year), or exact elapsed years? |
+| Q-15 | Benchmark for a custom pool: none, all SBA loans with the same filters, or industry-matched? |
+| Q-16 | Several lenders: one pooled population, side by side, or both? |
+| Q-17 | Amount ranges on original GrossApproval (rounded to whole dollars, as the threshold groups); bounds inclusive? |
+| Q-18 | Term ranges on TermInMonths; CRE = > 120 months as approved? |
+| Q-19 | Outputs for pools larger than an Excel sheet: aggregate-only workbook plus CSV loan list, or loan-level output capped? |
+| Q-20 | Eligibility rules and F4 Date exceptions unchanged for pools? |
+
 ## 7. Change log
 
 | Date | Change |
@@ -254,3 +351,4 @@ Independent validation: the integration and gates are run by a reviewer that did
 | 2026-12-08 | `e2da3f8` ("% Change Orig. Volume"; chart subtitle removed) pushed and **deployed** (confirmed in Render); production validation of `1034234` on six lender views PASS. |
 | 2026-12-08 | Consolidated integration gates I-1..I-8 on `65c3da7` and `afd03da`: PASS (no blocking defect; findings 1–9 recorded). |
 | 2026-12-08 | Client methodology decisions received (Q-1, Q-2, Q-3, Q-5, Q-9; Q-4 open). R-17 Implied CPR added. Release R-2026-12-08b started (§8.7); `release-2026-12-08` reconciled against `e2da3f8`. |
+| 2026-12-08 | Flexible loan population analysis (FP-1..FP-6, FA-1..FA-4) assessed (§9): architecture, traceability, plan, questions Q-13..Q-20. Not started pending approval. Password protection deferred; activity audit history a separate track. |
