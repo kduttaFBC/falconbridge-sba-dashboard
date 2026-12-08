@@ -79,6 +79,8 @@ NOT_SAVED = ("loan_age",)
 
 
 def save(owner, payload, job_id, view, selection=None):
+    if "provisional_naics" in payload:      # R-5 provisional display copy (pending client confirmation): never saved
+        raise ValueError("a provisional payload (provisional_naics) must not be saved; save the AN.compute payload")
     payload = {k: v for k, v in payload.items() if k not in NOT_SAVED}
     payload = BA.strip(payload)              # provisional methodology is never stored in a client record
     a = {"id": uuid.uuid4().hex, "owner": owner, "created": datetime.now().isoformat(timespec="seconds"),

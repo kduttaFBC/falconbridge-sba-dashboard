@@ -32,6 +32,9 @@
 !/acceptance/cre/
 /acceptance/cre/*
 !/acceptance/cre/*.py
+!/acceptance/naics/
+/acceptance/naics/*
+!/acceptance/naics/*.py
 # intelligence layer: application source code only (*.py). Evidence packs, exports, claims, transcripts and any other
 # generated or confidential file under intelligence/ stay excluded.
 !/intelligence/

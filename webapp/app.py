@@ -40,6 +40,7 @@ from . import evidence_sections as ES
 from . import generator_bridge as GB
 from . import lending_activity as LA
 from . import loan_age as LAG
+from . import naics_exclusion as NX
 from . import presentation as PR
 from . import preview_auth as PA
 from . import saved as SV
@@ -405,6 +406,8 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     if h and h["filter"] and h["kind"] != "custom":
         form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
     payload = with_loan_age(AN.compute(period, sel, t, h)) if h else AN.criteria_only(period, sel, t, herr)
+    if settings.ENABLE_PENDING_METHODOLOGY and h:      # R-5 provisional: display copy only (never saved or audited)
+        payload = NX.display_payload(period, sel, payload, h)
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
