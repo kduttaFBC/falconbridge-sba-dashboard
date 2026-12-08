@@ -86,7 +86,8 @@ def column(payload, period, cert, query_threshold, extra=(), dashboard=None):
     return {"name": c["bank_name"], "state": c["bank_state"], "cert": c["cert"], "location_ids": c["location_ids"],
             "resolution": payload["identity"]["resolution"], "pre": pre, "comparable": comparable,
             "bench_loans": all_["loans"], "bench_industries": payload["benchmark_population"]["industries"],
-            "cells": cells, "dashboard": dash, "series": series(payload), "lending_years": lending_years(payload), "bench_rows": bench_rows(payload), "key": lender_key(c["bank_state"], cert, c["bank_name"])}
+            "cells": cells, "dashboard": dash, "series": series(payload), "lending_years": lending_years(payload), "bench_rows": bench_rows(payload), "key": lender_key(c["bank_state"], cert, c["bank_name"]),
+            **({"provisional_cre": payload["provisional_cre"]} if "provisional_cre" in payload else {})}
 
 
 # ------------------------------------------------------------------ comparative charts
@@ -146,6 +147,21 @@ def lending_years(payload):
 # Non-CRE / CRE are not offered: FalconBridge's method does not split the bank by loan term, so there is no
 # like-for-like bank population (the dashboard shows those groups for the SBA benchmark only).
 BENCH_GROUPS = (("total", "All loans"), ("above", "Standard"), ("below", "Small"))
+# Stream D (pending client confirmation; only with the pending-methodology flag on): Non-CRE / CRE are offered when
+# every column's payload holds the provisional bank CRE / Non-CRE split (analysis._extend_cre). Saved analyses never
+# hold it, so a saved comparison is unchanged.
+CRE_GROUPS = ("noncre", "cre")
+
+
+def bench_groups(columns):
+    """The loan categories of the comparison: BENCH_GROUPS, plus Non-CRE / CRE (labelled with their term threshold)
+    when every column carries the provisional split."""
+    cre = [c.get("provisional_cre") for c in columns]
+    if not columns or not all(cre):
+        return BENCH_GROUPS
+    return BENCH_GROUPS + tuple((g, cre[0]["names"][g]) for g in CRE_GROUPS)
+
+
 BENCH_MEASURES = (("cum_def", "% Cum. Defaulted"), ("severity", "% Loss Severity †"), ("cum_loss", "% Cum. Loss †"))
 
 
@@ -153,7 +169,7 @@ def bench_rows(payload):
     """{group: {"bank_loans", "sba_loans", "small", measures: {k: {actual, bench, var, dir}}}} from the payload's
     existing comparison[group] values (bank FY2000 onward vs the lender's own industry-matched benchmark)."""
     out = {}
-    for g, _ in BENCH_GROUPS:
+    for g in [g for g, _ in BENCH_GROUPS] + ([g for g in CRE_GROUPS] if "provisional_cre" in payload else []):
         bl = payload["bank"]["fy2000"][g]["total"]["loans"]
         sl = payload["benchmark"][g]["total"]["loans"]
         m = {}

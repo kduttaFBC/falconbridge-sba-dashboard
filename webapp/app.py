@@ -412,7 +412,7 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
     recent_from = next((c["_recent_from"] for c in columns if c.get("_recent_from")), None)
     return page(request, "compare.html", periods=periods, period=period, threshold=f"{t:,}", t=t, threshold_error=terr,
                 columns=columns, problems=problems, too_many=too_many, max_lenders=CMP.MAX_LENDERS,
-                bench_groups=CMP.BENCH_GROUPS, bench_measures=CMP.BENCH_MEASURES, small_sample=CMP.SMALL_SAMPLE,
+                bench_groups=CMP.bench_groups(columns), bench_measures=CMP.BENCH_MEASURES, small_sample=CMP.SMALL_SAMPLE,
                 primary=CMP.PRIMARY, tab=tab if tab in ("lenders", "benchmark", "trends") else "lenders",
                 measures=CMP.MEASURES, diff_keys=CMP.DIFF_KEYS, any_pre=any_pre, severity_note=AN.IN.SEVERITY_NOTE,
                 keys=keys, partial_year=partial_year, W=CMP.scope(h), mode=mode, saved_items=saved_items or [],
@@ -556,7 +556,7 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
         h = resolve_pinned(period, horizon, hstart, hend, hpin)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}. Nothing was saved.")
-    payload = AN.compute(period, sel, t, h)
+    payload = AN.saved_payload(AN.compute(period, sel, t, h, provisional=False))   # Stream D: confirmed figures only
     if payload.get("empty"):
         raise HTTPException(400, f"Not saved: no eligible loan of {sel['bank_name']} was approved in the selected "
                                  f"period ({h['start']} to {h['end']}). Nothing was saved and no workbook was generated.")
@@ -744,7 +744,7 @@ def dashboard_loans(request: Request, period: str, name: str, state: str, dim: s
         h = resolve_pinned(period, horizon, hstart, hend, hpin)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
-    payload = AN.compute(period, sel, GB.GC.BENCHMARK_STANDARD_MIN if terr else t, h)
+    payload = AN.compute(period, sel, GB.GC.BENCHMARK_STANDARD_MIN if terr else t, h, provisional=False)
     return _loans_json(user, period, sel, dim, value, payload.get("activity"), "dashboard", h)
 
 
@@ -887,7 +887,7 @@ def dashboard_audit(request: Request, period: str, name: str, state: str, sectio
         h = resolve_pinned(period, horizon, hstart, hend, hpin)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
-    payload = AN.compute(period, sel, t, h)
+    payload = AN.compute(period, sel, t, h, provisional=False)       # Stream D: audit downloads unchanged
     return _audit_response(user, period, sel, section, payload, h, t, "Dashboard (current calculation)", "dashboard")
 
 

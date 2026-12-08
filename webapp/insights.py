@@ -171,7 +171,11 @@ def build(p):
     period = f"Loans approved {hz.get('start')} to {hz.get('end')}; performance observed through {c['as_of']}." if filt else ""
     names = {"total": "all loans", "above": f"loans above {t_label}", "below": f"loans at or below {t_label}"}
     out = {"rules": RULES, "severity_note": SEVERITY_NOTE, "groups": {}}
-    for g in ("total", "above", "below"):
+    cre = p.get("provisional_cre")           # Stream D: only in a provisional payload (pending-methodology flag on)
+    if cre:
+        names.update(noncre=f"Non-CRE loans (term of {cre['years']} years or less)",
+                     cre=f"CRE loans (term over {cre['years']} years)")
+    for g in ("total", "above", "below") + (("noncre", "cre") if cre else ()):
         full, fy = B["full"][g], B["fy2000"][g]
         s = sufficiency(full, fy, p["chgoff_by_year"][g]["years"])
         t, f = full["total"], fy["total"]
@@ -248,6 +252,21 @@ def build(p):
             lines.append({"kind": "limit", "label": "Data limitation", "text":
                           f"Only {plural(t['loans'], 'loan')}: these figures describe very few loans and may not be "
                           "representative."})
+        if cre and g in ("noncre", "cre"):
+            lines.insert(0, {"kind": "limit", "label": "Provisional", "text": f"{cre['label']}. {cre['disclosure']}."})
         out["groups"][g] = {"sufficiency": s, "headline": headline, "lines": lines, "comparison": comp,
                             "pre_fy2000_loans": pre}
+    if cre and "total" in out["groups"] and out["groups"]["total"]["sufficiency"]["comparison"]:
+        parts = []
+        for g in ("noncre", "cre"):
+            bk, sb = B["fy2000"][g]["total"], p["benchmark"][g]["total"]
+            parts.append(f"{cre['names'][g]}: bank {pct(bk['cum_def']) if bk['loans'] else 'no loans'}"
+                         + (f" ({plural(bk['loans'], 'loan')})" if bk["loans"] else "")
+                         + f", SBA benchmark {pct(sb['cum_def']) if sb['loans'] else 'n/a'}")
+        out["groups"]["total"]["lines"].append({"kind": "limit", "label": "Loan term (provisional)", "text":
+                                                "% Cum. Defaulted by loan term ("
+                                                + (f"bank loans approved {fy_start} to {hz.get('end')}" if filt else
+                                                   "bank loans approved FY2000 onward")
+                                                + ", same basis as the comparison above): " + ("; ".join(parts)) + ". "
+                                                + f"{cre['label']}. {cre['disclosure']}."})
     return out

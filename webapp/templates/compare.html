@@ -189,7 +189,7 @@
 <div class="tab-pane" id="tab-benchmark" hidden>
 <section class="card">
   <div class="bar"><h2 style="margin:0">Actual vs own industry-matched SBA benchmark</h2>
-    <span><span class="muted small">Loan category:</span> <span class="seg small" id="cat-sel">{% for g, name in bench_groups %}<button type="button" data-g="{{ g }}">{{ name }}{% if g == "above" %} &gt; ${{ threshold }}{% elif g == "below" %} &le; ${{ threshold }}{% endif %}</button>{% endfor %}<button type="button" disabled title="FalconBridge's method does not split the bank by loan term, so there is no comparable bank population">Non-CRE</button><button type="button" disabled title="FalconBridge's method does not split the bank by loan term, so there is no comparable bank population">CRE</button></span></span></div>
+    <span><span class="muted small">Loan category:</span> <span class="seg small" id="cat-sel">{% for g, name in bench_groups %}<button type="button" data-g="{{ g }}">{{ name }}{% if g == "above" %} &gt; ${{ threshold }}{% elif g == "below" %} &le; ${{ threshold }}{% endif %}</button>{% endfor %}{% if not (columns and columns[0].provisional_cre) %}<button type="button" disabled title="FalconBridge's method does not split the bank by loan term, so there is no comparable bank population">Non-CRE</button><button type="button" disabled title="FalconBridge's method does not split the bank by loan term, so there is no comparable bank population">CRE</button>{% endif %}</span></span></div>
   <p class="fine" style="margin-top:0">Both sides use the same period ({{ W.bench_period }}) and the same loan category. Each benchmark is matched to <em>that lender's</em> industries:
     read each row on its own &mdash; benchmark values are different populations and are not compared between lenders.</p>
   <div class="cmp-wrap"><table class="data bc">
@@ -206,7 +206,7 @@
   <ul class="facts-list fine">
     <li>Variance = actual &minus; benchmark, in percentage points (pp): arithmetic difference of the rates, not a test of statistical significance. "Small sample": fewer than {{ small_sample }} bank loans in the category (variance shown muted).</li>
     <li>Standard / Small apply the ${{ threshold }} threshold to the bank's loans too (the bank threshold split, an enhancement beyond FalconBridge's original workbook), so actual and benchmark cover the same loan size category.</li>
-    <li>Non-CRE / CRE: FalconBridge's method does not split the bank by loan term, so no comparable bank population exists; the SBA figures for those groups are in each lender's dashboard (Benchmark Analysis).</li>
+{% if columns and columns[0].provisional_cre %}{% set pc = columns[0].provisional_cre %}    <li class="provisional" id="cre-provisional"><strong>{{ pc.label }}.</strong> {{ pc.disclosure }}. Bank and SBA Non-CRE / CRE use the same rule. {{ pc.defaults_basis }} {{ pc.benchmark_note }}</li>{% else %}    <li>Non-CRE / CRE: FalconBridge's method does not split the bank by loan term, so no comparable bank population exists; the SBA figures for those groups are in each lender's dashboard (Benchmark Analysis).</li>{% endif %}
     <li>&dagger; {{ severity_note }} Rates are cumulative to the release date and not age-adjusted. Benchmark: PRELIMINARY industry-matched SBA 7(a) benchmark (FalconBridge's method).</li>
   </ul>
 </section>

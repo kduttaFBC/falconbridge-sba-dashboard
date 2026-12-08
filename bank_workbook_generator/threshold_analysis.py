@@ -121,14 +121,14 @@ def _key_of(row, kind, as_of):
     return row[C.F_SECTOR] if kind == "i" else row[C.F_SUBPROGRAM]
 
 
-def compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms):
-    years = [y for y in years if y != DX]
-    """{"blocks": {(history, group): {(kind, key): measures}}, "chgoff_by_year": ..., "status": ...}."""
+def _group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups):
+    """Measures of every row key of each loan group (full history and FY2000 onward), the charge-offs by year of
+    ChargeOffDate and the loan status counts of each group. groups = [(key, predicate(row) or None for every loan)]."""
     hist_rows = {"full": rows, "fy2000": [r for r in rows if in_fy2000(r)]}
     blocks = {}
     for h, _ in HISTORIES:
-        for gk, _ in GROUPS:
-            rs = [r for r in hist_rows[h] if gk == "total" or is_above(r, threshold) == (gk == "above")]
+        for gk, pred in groups:
+            rs = [r for r in hist_rows[h] if pred is None or pred(r)]
             buckets = {k: defaultdict(list) for k in ("v", "i", "s")}
             for r in rs:
                 for k in buckets:
@@ -138,7 +138,7 @@ def compute(rows, status_map, as_of, threshold, years, sector_labels, subprogram
                 out[(kind, key)] = measures(rs if kind == "total" else buckets[kind].get(key, []), status_map, as_of)
             blocks[(h, gk)] = out
     # charge-offs by year of ChargeOffDate (status group CHGOFF, as in K:W) and loan status, full history
-    groups = {gk: [r for r in rows if gk == "total" or is_above(r, threshold) == (gk == "above")] for gk, _ in GROUPS}
+    groups = {gk: [r for r in rows if pred is None or pred(r)] for gk, pred in groups}
     chg_years = sorted({y for r in rows if status_map[r[C.F_LOAN_STATUS].strip()] == "CHGOFF"
                         for y in [event_year(r, "ChargeOffDate", as_of)] if isinstance(y, int)})
     by_year = {}
@@ -160,8 +160,34 @@ def compute(rows, status_map, as_of, threshold, years, sector_labels, subprogram
     status = {gk: {s: [sum(1 for r in rs if r[C.F_LOAN_STATUS].strip() == s),
                        sum(_f(r, "GrossApproval") for r in rs if r[C.F_LOAN_STATUS].strip() == s)] for s in statuses}
               for gk, rs in groups.items()}
-    return {"threshold": threshold, "blocks": blocks, "chgoff_years": chg_years, "chgoff_by_year": by_year,
-            "statuses": statuses, "status": status}
+    return {"blocks": blocks, "chgoff_years": chg_years, "chgoff_by_year": by_year, "statuses": statuses,
+            "status": status}
+
+
+def compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms):
+    """{"blocks": {(history, group): {(kind, key): measures}}, "chgoff_by_year": ..., "status": ...}."""
+    years = [y for y in years if y != DX]
+    groups = [(gk, None if gk == "total" else (lambda r, a=(gk == "above"): is_above(r, threshold) == a))
+              for gk, _ in GROUPS]
+    return {"threshold": threshold, **_group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups)}
+
+
+# Stream D (pending client confirmation; only with the pending-methodology flag on): the bank's Non-CRE / CRE groups,
+# classified by the benchmark's own rule (benchmark.is_cre), with the measures of the threshold groups. Never written
+# to the workbook.
+TERM_GROUPS = [("noncre", "Non-CRE"), ("cre", "CRE")]
+
+
+def is_cre(row, months):
+    return B.is_cre(row.get("TermInMonths"), months)
+
+
+def compute_term(rows, status_map, as_of, months, years, sector_labels, subprograms):
+    """compute() for the bank's Non-CRE and CRE groups at a CRE term threshold (120 or 180 months)."""
+    years = [y for y in years if y != DX]
+    groups = [(gk, lambda r, c=(gk == "cre"): is_cre(r, months) == c) for gk, _ in TERM_GROUPS]
+    return {"cre_term_months": months,
+            **_group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups)}
 
 
 # ---------------------------------------------------------------- worksheet

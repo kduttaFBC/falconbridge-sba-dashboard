@@ -77,3 +77,25 @@ def check_app_data_location():
         d = d.resolve()
         if APP_DATA_DIR == d or d in APP_DATA_DIR.parents:
             raise SystemExit(f"FBX_APP_DATA ({APP_DATA_DIR}) must not be inside protected folder {d}.")
+
+
+# Methodology pending client confirmation (Streams B, C and D). OFF in production: every output is then identical to
+# the confirmed methodology. Stream D: bank CRE / Non-CRE split (provisional extension of FalconBridge's method).
+ENABLE_PENDING_METHODOLOGY = os.environ.get("FBX_ENABLE_PENDING_METHODOLOGY","0")=="1"
+# CRE / Non-CRE term proxy: CRE = TermInMonths > CRE_TERM_MONTHS. Only 120 (FalconBridge's Orig_v2 rule, "GT 10 Yrs")
+# and 180 (15 years, the client's 6 December description) are supported; any other value refuses to start. Used only
+# when ENABLE_PENDING_METHODOLOGY is on; the confirmed SBA benchmark and the Excel workbook always use 120.
+CRE_TERM_CHOICES = (120, 180)
+
+
+def parse_cre_term(text):
+    t = (text or "").strip()
+    if t == "":
+        return 120
+    if not t.isdigit() or int(t) not in CRE_TERM_CHOICES:
+        raise SystemExit(f"FBX_CRE_TERM_MONTHS={text!r} is not supported: the CRE / Non-CRE term threshold must be "
+                         f"120 or 180 months (CRE = TermInMonths > threshold). The application was not started.")
+    return int(t)
+
+
+CRE_TERM_MONTHS = parse_cre_term(os.environ.get("FBX_CRE_TERM_MONTHS", "120"))

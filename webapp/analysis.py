@@ -2,6 +2,7 @@
 the generator's own modules - validation.Group through threshold_analysis.compute for the bank, and benchmark.aggregate /
 benchmark.tables / threshold_analysis.benchmark_view for the SBA benchmark - i.e. the same calculations as the
 workbook generated for the same criteria. This module only selects and arranges the values for display."""
+import copy
 import threading
 from datetime import date
 from collections import OrderedDict
@@ -18,6 +19,7 @@ from . import static_pool as SP
 B, TA, C, S, DQ, HZ = GB.B, GB.TA, GB.GC, GB.S, GB.DQ, GB.HZ
 _lock = threading.Lock()
 _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), OrderedDict()
+_cre_cache = OrderedDict()          # Stream D: provisional payloads (pending-methodology flag on only)
 _dq_cache = {}
 _status_map = None
 CALC_VERSION = "dashboard-1.4 / " + GB.GENERATOR_VERSION   # 1.1: analysis horizon (Step 4); 1.2: disclosures (Step 5); 1.3: horizon-aware portfolio age wording, concise horizon line, Excel under a horizon (Step 6); 1.4: eligibility and population reconciliation section (disclosure only)
@@ -115,6 +117,17 @@ def bench_data(period, threshold, h=None):
     return _lru(_bench_cache, (period, threshold) + (HZ.key(h) if window else ()), make, 3)
 
 
+def bench_cre_data(period, threshold, h, months):
+    """Stream D: benchmark grouping with the Non-CRE / CRE groups at a CRE term threshold of 180 months (in memory;
+    benchmark.aggregate_cre). The 120-month grouping is bench_data() itself."""
+    folder = GB.periods()[period]
+    window = HZ.ordinal_window(h) if h else None
+
+    def make():
+        return B.aggregate_cre(folder, progress=lambda *_: None, threshold=threshold, window=window, months=months)
+    return _lru(_bench_cache, (period, threshold, ("cre", months)) + (HZ.key(h) if window else ()), make, 3)
+
+
 def horizon(period, kind="full", start=None, end=None):
     """The resolved analysis horizon of a release (reporting date = the release AsOfDate, never the system date)."""
     return HZ.resolve(kind, GB.period_date(period), start, end,
@@ -143,12 +156,29 @@ def _jsonable(m):
     return {k: (None if v == "" else v) for k, v in m.items()}
 
 
-def compute(period, sel, threshold, h=None):
-    """Dashboard payload. h = a resolved analysis horizon (horizon()); None = Full available history (no filter)."""
+def cre_months(provisional=None):
+    """Stream D: the CRE term threshold of the provisional bank CRE / Non-CRE split, or None when it is not shown.
+    Shown only with the pending-methodology flag on, and never where provisional=False (saved analyses, audit
+    downloads, loan lists: they keep the confirmed methodology)."""
+    if provisional is False or not settings.ENABLE_PENDING_METHODOLOGY:
+        return None
+    return settings.CRE_TERM_MONTHS
+
+
+def compute(period, sel, threshold, h=None, provisional=None):
+    """Dashboard payload. h = a resolved analysis horizon (horizon()); None = Full available history (no filter).
+    provisional=False: the confirmed methodology only, whatever the pending-methodology flag (saved analyses, audit
+    downloads). With the flag on (and provisional not False) the payload is the confirmed payload plus the provisional
+    bank CRE / Non-CRE split (_extend_cre); with the flag off it is the confirmed payload, unchanged."""
     with _lock:
         h = h or horizon(period)
         key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold) + HZ.key(h)
-        return _lru(_result_cache, key, lambda: _compute(period, sel, threshold, h), 8)
+        base = _lru(_result_cache, key, lambda: _compute(period, sel, threshold, h), 8)
+        months = cre_months(provisional)
+        if months is None or base.get("empty"):
+            return base
+        return _lru(_cre_cache, key + (("cre", months),),
+                    lambda: _extend_cre(base, period, sel, threshold, h, months), 8)
 
 
 def _compute(period, sel, threshold, horz):
@@ -169,26 +199,9 @@ def _compute(period, sel, threshold, horz):
     tabs = B.tables(bdata, sector_labels, as_of.year)
     bench = TA.benchmark_view(tabs, sector_labels, as_of.year)
     blocks = res["blocks"]
-
-    def block(h, g):
-        b = blocks[(h, g)]
-        return {"total": _jsonable(b[("total", "TOTAL")]),
-                "vintage": [dict(year=y, **_jsonable(b[("v", y)])) for y in years],
-                "date_exceptions": _jsonable(b[("v", TA.DX)]),
-                "industry": [dict(name=s, **_jsonable(b[("i", s)])) for s in sector_labels],
-                "subprogram": [dict(name=s, **_jsonable(b[("s", s)])) for s in subprograms]}
-
-    bank = {h: {g: block(h, g) for g, _ in TA.GROUPS} for h, _ in TA.HISTORIES}
-    chg = {g: {"years": [{"year": y, "loans": v[0], "amount": v[1]} for y, v in d["years"].items()],
-               "undated": d["undated"],
-               "date_exceptions": {"loans": d["date_exceptions"][0], "amount": d["date_exceptions"][1]}}
-           for g, d in res["chgoff_by_year"].items()}
-    status = {g: [{"status": s, "loans": v[0], "orig": v[1]} for s, v in d.items()] for g, d in res["status"].items()}
-    benchmark = {k: {"name": v["name"], "total": _jsonable(v["total"]),
-                     "vintage": [dict(year=y, **_jsonable(m)) for y, m in v["vintage"].items()],
-                     "date_exceptions": _jsonable(v["date_exceptions"]),
-                     "sector": [dict(name=s, **_jsonable(m)) for s, m in v["sector"].items()]}
-                 for k, v in bench.items()}
+    bank = {h: {g: _block(blocks, h, g, years, sector_labels, subprograms) for g, _ in TA.GROUPS} for h, _ in TA.HISTORIES}
+    chg, status = _chg_status(res)
+    benchmark = {k: _bench_group(v) for k, v in bench.items()}
     # display-only arrangements, computed here so the browser does no arithmetic: industry share of the bank's
     # original amount (the template's '% of Total Orig.' definition), concentration, and bank minus SBA differences
     concentration = {}
@@ -202,20 +215,10 @@ def _compute(period, sel, threshold, horz):
                 concentration[g] = {"industries": sum(1 for r in b["industry"] if r["loans"]),
                                     "top1": sum(shares[:1]) if tot else "n/a", "top5": sum(shares[:5]) if tot else "n/a",
                                     "top10": sum(shares[:10]) if tot else "n/a"}
-    diff = lambda a, b: a - b if isinstance(a, (int, float)) and isinstance(b, (int, float)) else "n/a"
+    diff = _diff
     comparison, industry_cmp = {}, {}
     for g in ("total", "above", "below"):
-        bt, st = bank["fy2000"][g]["total"], benchmark[g]["total"]
-        comparison[g] = {k: {"bank": bt[k], "sba": st[k], "diff": diff(bt[k], st[k])}
-                         for k in ("loans", "orig", "avg", "chgoff", "cum_def", "severity", "cum_loss", "purch_pct")}
-        sec = {r["name"]: r for r in benchmark[g]["sector"]}
-        rows_i = sorted((r for r in bank["fy2000"][g]["industry"] if r["loans"]), key=lambda r: -r["orig"])
-        industry_cmp[g] = [{"name": r["name"], "loans": r["loans"], "orig": r["orig"], "share": r["share"],
-                            "bank_cum_def": r["cum_def"], "sba_cum_def": sec[r["name"]]["cum_def"],
-                            "diff_cum_def": diff(r["cum_def"], sec[r["name"]]["cum_def"]),
-                            "bank_cum_loss": r["cum_loss"], "sba_cum_loss": sec[r["name"]]["cum_loss"],
-                            "diff_cum_loss": diff(r["cum_loss"], sec[r["name"]]["cum_loss"]),
-                            "sba_loans": sec[r["name"]]["loans"]} for r in rows_i]
+        comparison[g], industry_cmp[g] = _comparison(bank["fy2000"][g], benchmark[g])
     # FalconBridge's display labels and NAICS codes (Sector_Pivot "Min of NaicsCode"), as in the workbook
     labels = template_text()["labels"]
     naics = {}
@@ -274,6 +277,140 @@ def _compute(period, sel, threshold, horz):
     payload["data_quality"] = data_quality(period, sel, rows_all, as_of, horz, rows)    # disclosure (data_quality.py)
     payload["horizon_disclosure"] = horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of,
                                                        len(sector_labels))
+    return payload
+
+
+def _diff(a, b):
+    return a - b if isinstance(a, (int, float)) and isinstance(b, (int, float)) else "n/a"
+
+
+def _block(blocks, h, g, years, sector_labels, subprograms):
+    b = blocks[(h, g)]
+    return {"total": _jsonable(b[("total", "TOTAL")]),
+            "vintage": [dict(year=y, **_jsonable(b[("v", y)])) for y in years],
+            "date_exceptions": _jsonable(b[("v", TA.DX)]),
+            "industry": [dict(name=s, **_jsonable(b[("i", s)])) for s in sector_labels],
+            "subprogram": [dict(name=s, **_jsonable(b[("s", s)])) for s in subprograms]}
+
+
+def _chg_status(res):
+    chg = {g: {"years": [{"year": y, "loans": v[0], "amount": v[1]} for y, v in d["years"].items()],
+               "undated": d["undated"],
+               "date_exceptions": {"loans": d["date_exceptions"][0], "amount": d["date_exceptions"][1]}}
+           for g, d in res["chgoff_by_year"].items()}
+    status = {g: [{"status": s, "loans": v[0], "orig": v[1]} for s, v in d.items()] for g, d in res["status"].items()}
+    return chg, status
+
+
+def _bench_group(v):
+    return {"name": v["name"], "total": _jsonable(v["total"]),
+            "vintage": [dict(year=y, **_jsonable(m)) for y, m in v["vintage"].items()],
+            "date_exceptions": _jsonable(v["date_exceptions"]),
+            "sector": [dict(name=s, **_jsonable(m)) for s, m in v["sector"].items()]}
+
+
+def _comparison(bank_fy, bench):
+    """Bank (FY2000 onward) vs SBA benchmark totals of one group, and the industry comparison rows."""
+    bt, st = bank_fy["total"], bench["total"]
+    comparison = {k: {"bank": bt[k], "sba": st[k], "diff": _diff(bt[k], st[k])}
+                  for k in ("loans", "orig", "avg", "chgoff", "cum_def", "severity", "cum_loss", "purch_pct")}
+    sec = {r["name"]: r for r in bench["sector"]}
+    rows_i = sorted((r for r in bank_fy["industry"] if r["loans"]), key=lambda r: -r["orig"])
+    industry = [{"name": r["name"], "loans": r["loans"], "orig": r["orig"], "share": r["share"],
+                 "bank_cum_def": r["cum_def"], "sba_cum_def": sec[r["name"]]["cum_def"],
+                 "diff_cum_def": _diff(r["cum_def"], sec[r["name"]]["cum_def"]),
+                 "bank_cum_loss": r["cum_loss"], "sba_cum_loss": sec[r["name"]]["cum_loss"],
+                 "diff_cum_loss": _diff(r["cum_loss"], sec[r["name"]]["cum_loss"]),
+                 "sba_loans": sec[r["name"]]["loans"]} for r in rows_i]
+    return comparison, industry
+
+
+# ---------------------------------------------------------------- Stream D: provisional bank CRE / Non-CRE split
+CRE_LABEL = ("Provisional \u2014 CRE / Non-CRE for the bank is an extension of FalconBridge's method, pending client "
+             "confirmation")
+
+
+def cre_names(months):
+    y = B.cre_years(months)
+    return {"noncre": f"Non-CRE (term <= {y} yrs)", "cre": f"CRE (term > {y} yrs)"}
+
+
+def cre_disclosure(months):
+    return (f"CRE / Non-CRE is a term proxy (TermInMonths > {months} = CRE), not collateral data; {months}-month and "
+            "0-month terms are Non-CRE")
+
+
+def _extend_cre(base, period, sel, threshold, horz, months):
+    """The confirmed payload plus the bank's Non-CRE / CRE groups (TA.compute_term: the same measures, full history
+    and FY2000 onward, under the same analysis horizon) shown against the SBA benchmark's Non-CRE / CRE groups at the
+    same term threshold. Every confirmed figure is copied unchanged; only the Non-CRE / CRE entries are added or
+    relabelled. The SBA groups at 120 months are the confirmed benchmark groups; at 180 months they are regrouped
+    from the same benchmark population (benchmark.aggregate_cre)."""
+    p = copy.deepcopy(base)
+    ext, _ = bank_data(period, sel)
+    rows = HZ.select_disclosed(ext["rows"], horz)[0]
+    as_of = date.fromisoformat(p["criteria"]["as_of"])
+    tot = p["bank"]["full"]["total"]
+    years = [r["year"] for r in tot["vintage"]]
+    sector_labels = [r["name"] for r in tot["industry"]]
+    subprograms = [r["name"] for r in tot["subprogram"]]
+    res = TA.compute_term(rows, status_map(), as_of, months, years, sector_labels, subprograms)
+    labels, naics = template_text()["labels"], {r["name"]: r["naics"] for r in tot["industry"]}
+    names = cre_names(months)
+    chg, status = _chg_status(res)
+    if months != C.BENCHMARK_CRE_MIN_TERM:
+        tabs = B.tables(bench_cre_data(period, threshold, horz, months), sector_labels, as_of.year)
+        bench = TA.benchmark_view(tabs, sector_labels, as_of.year)
+        for g in ("total", "above", "below"):                 # the CRE bit is the only difference
+            if _bench_group(bench[g]) != p["benchmark"][g]:
+                raise RuntimeError(f"benchmark group {g} changed with the CRE term threshold")
+    for g, _ in TA.TERM_GROUPS:
+        for h, _ in TA.HISTORIES:
+            b = _block(res["blocks"], h, g, years, sector_labels, subprograms)
+            o = b["total"]["orig"]
+            for row in b["industry"]:
+                row["share"] = row["orig"] / o if o else "n/a"
+                row["naics"] = naics.get(row["name"], "")
+            for row in b["subprogram"]:
+                row["label"] = labels.get(row["name"], row["name"])
+            p["bank"][h][g] = b
+        b = p["bank"]["full"][g]
+        o = b["total"]["orig"]
+        shares = sorted((r["share"] for r in b["industry"] if r["share"] != "n/a"), reverse=True)
+        p["concentration"][g] = {"industries": sum(1 for r in b["industry"] if r["loans"]),
+                                 "top1": sum(shares[:1]) if o else "n/a", "top5": sum(shares[:5]) if o else "n/a",
+                                 "top10": sum(shares[:10]) if o else "n/a"}
+        p["chgoff_by_year"][g], p["status"][g] = chg[g], status[g]
+        if months != C.BENCHMARK_CRE_MIN_TERM:
+            p["benchmark"][g] = _bench_group(bench[g])
+        p["benchmark"][g]["name"] = names[g]
+        p["comparison"][g], p["industry_comparison"][g] = _comparison(p["bank"]["fy2000"][g], p["benchmark"][g])
+    for d in p["default_line"]:
+        g = d["group"]
+        if g in names:
+            sb, bk = p["benchmark"][g]["total"], p["bank"]["fy2000"][g]["total"]
+            d.update(name=names[g], sba_loans=sb["loans"], sba_cum_def=sb["cum_def"], bank_loans=bk["loans"],
+                     bank_cum_def=bk["cum_def"], diff=_diff(bk["cum_def"], sb["cum_def"]) if bk["loans"] else "n/a",
+                     provisional=True)
+    y = B.cre_years(months)
+    p["provisional_cre"] = {
+        "term_months": months, "years": y, "label": CRE_LABEL, "disclosure": cre_disclosure(months), "names": names,
+        "benchmark_note": (f"The SBA benchmark's Non-CRE / CRE groups use the same {months}-month threshold here, "
+                           "regrouped from the same benchmark population; the Excel workbook, audit downloads and saved "
+                           "analyses keep FalconBridge's 120-month benchmark groups and no bank split."
+                           if months != C.BENCHMARK_CRE_MIN_TERM else
+                           "The SBA benchmark's Non-CRE / CRE groups are FalconBridge's own (TermInMonths > 120). The "
+                           "Excel workbook, audit downloads and saved analyses contain no bank split."),
+        "defaults_basis": "Bank defaults: LoanStatus CHGOFF (as in the bank headline); SBA benchmark: ChargeOffDate "
+                          "present (FalconBridge's benchmark definition)."}
+    p["insights"] = IN.build(p)
+    return p
+
+
+def saved_payload(payload):
+    """What a saved analysis stores: never the provisional bank CRE / Non-CRE figures (Stream D)."""
+    if "provisional_cre" in payload:
+        raise ValueError("a provisional payload must not be saved; compute it with provisional=False")
     return payload
 
 

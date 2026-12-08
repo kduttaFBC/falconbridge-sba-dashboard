@@ -52,6 +52,34 @@ def above(gross, threshold):
     return round(gross or 0) > threshold
 
 
+def term_months(v):
+    """TermInMonths as a number: blank, missing or unreadable -> 0 (Non-CRE), as the benchmark has always read it."""
+    if isinstance(v, str):
+        v = v.strip()
+        if not v:
+            return 0
+        try:
+            v = float(v)
+        except ValueError:
+            return 0
+    return v or 0
+
+
+def is_cre(term, months=C.BENCHMARK_CRE_MIN_TERM):
+    """CRE / Non-CRE classification shared by the SBA benchmark and the bank (Stream D): CRE when TermInMonths is
+    greater than `months` (FalconBridge's Orig_v2 TermFlag "GT 10 Yrs" at 120); Non-CRE otherwise, including a term of
+    exactly `months`, a term of 0 and a blank term. A term proxy, not collateral data. `months` must be one of
+    C.CRE_TERM_CHOICES (120 or 180)."""
+    if months not in C.CRE_TERM_CHOICES:
+        raise ValueError(f"CRE term threshold {months!r} is not supported (120 or 180 months only)")
+    return term_months(term) > months
+
+
+def cre_years(months):
+    """120 -> '10', 180 -> '15' (labels: 'CRE (term > 15 yrs)')."""
+    return f"{months / 12:g}"
+
+
 def threshold_label(threshold):
     """Short label used in headings: 350000 -> '350K', 1000000 -> '1M', 1500000 -> '1.5M', 337550 -> '$337,550'."""
     t = int(threshold)
@@ -207,7 +235,7 @@ def population(folder, progress=print):
                 pop["year"].append(fd.year)
                 pop["gross"].append(g)
                 pop["co"].append(co_amt)
-                pop["flags"].append((term > C.BENCHMARK_CRE_MIN_TERM) | chg << 1 | pif << 2
+                pop["flags"].append(is_cre(term) | chg << 1 | pif << 2
                                     | (status == "PURCH(NOT C/O)") << 3 | (status == "LIQUID") << 4 | after << 5)
                 counts["loans in benchmark population"] += 1
                 as_of[r[ix["AsOfDate"]].strip()] += 1
@@ -249,6 +277,17 @@ def group(pop, threshold, window=None):
     return [list(k) + v for k, v in agg.items()]
 
 
+def _grouped(pop, sig, t, window):
+    """The grouped benchmark data of a population at a threshold and window (the content of the aggregate cache)."""
+    return {"version": CACHE_VERSION, "signature": sig, "files": pop["files"], "counts": pop["counts"],
+            "as_of_values": pop["as_of_values"],
+            "late_vintage_loans": pop["late_vintage_loans"] if not window else   # Step 6: only those in the window
+            [t_ for t_, a in zip(pop["late_vintage_loans"], pop["late_vintage_appr"]) if window[0] <= a <= window[1]],
+            "rows": group(pop, t, window), "window": list(window) if window else None,
+            "missing_approval_dates": pop["counts"].get("benchmark loans without a readable ApprovalDate", 0),
+            "missing_approval_orig": pop["counts"].get("original amount of benchmark loans without a readable ApprovalDate", 0)}
+
+
 def aggregate(folder, progress=print, threshold=None, window=None):
     """Grouped benchmark population of one release at a threshold (default C.BENCHMARK_STANDARD_MIN).
     The default threshold is cached in output/.cache exactly as before; other thresholds are grouped in memory."""
@@ -265,17 +304,116 @@ def aggregate(folder, progress=print, threshold=None, window=None):
     if default:
         progress("Building SBA benchmark population from the historical files (first run per release, ~1 minute)...")
     pop = population(folder, progress)
-    data = {"version": CACHE_VERSION, "signature": sig, "files": pop["files"], "counts": pop["counts"],
-            "as_of_values": pop["as_of_values"],
-            "late_vintage_loans": pop["late_vintage_loans"] if not window else   # Step 6: only those in the window
-            [t_ for t_, a in zip(pop["late_vintage_loans"], pop["late_vintage_appr"]) if window[0] <= a <= window[1]],
-            "rows": group(pop, t, window), "window": list(window) if window else None,
-            "missing_approval_dates": pop["counts"].get("benchmark loans without a readable ApprovalDate", 0),
-            "missing_approval_orig": pop["counts"].get("original amount of benchmark loans without a readable ApprovalDate", 0)}
+    data = _grouped(pop, sig, t, window)
     if default:
         C.CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(data))
     data["threshold"] = t
+    return data
+
+
+# ---------------------------------------------------------------- Stream D: CRE term threshold other than 120
+# The population cache stores only the 120-month CRE bit (flags bit 0), and its file and format never change. A
+# threshold of 180 months needs each loan's term band, kept in a SEPARATE file read or built only when a 180-month
+# split is requested (pending-methodology flag on): one byte per benchmark loan, in population order -
+# 0 = term <= 120 (or 0 / blank), 1 = 120 < term <= 180, 2 = term > 180. Alignment with the population is proven
+# on every build and load: same length, and band >= 1 exactly where the cached 120-month bit is set.
+TERMBAND_VERSION = 1
+TERMBAND_KEEP = 4
+_TERMBANDS = {}
+
+
+def _termband_path(folder):
+    return C.CACHE_DIR / f"benchmark_termband_{Path(folder).name}.bin"
+
+
+def _band(term):
+    return 2 if is_cre(term, 180) else 1 if is_cre(term, 120) else 0
+
+
+def _check_bands(band, pop):
+    if len(band) != len(pop["flags"]) or any((b >= 1) != bool(f & 1) for b, f in zip(band, pop["flags"])):
+        raise RuntimeError("Benchmark term bands do not align with the benchmark population (CRE bit at 120 months)")
+
+
+def term_bands(folder, progress=print):
+    """Term band of every benchmark loan of a release (array('b'), population order); see above."""
+    pop = population(folder, progress)
+    key = json.dumps(pop["signature"])
+    if key in _TERMBANDS:
+        return _TERMBANDS[key]
+    path = _termband_path(folder)
+    band = None
+    try:
+        with open(path, "rb") as f:
+            meta = json.loads(f.readline())
+            if meta.get("version") == TERMBAND_VERSION and meta.get("signature") == pop["signature"]:
+                band = array("b")
+                band.frombytes(f.read())
+                _check_bands(band, pop)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        band = None
+    if band is None:
+        progress("Reading SBA loan terms for the 180-month CRE split (first use per release)...")
+        band = array("b")
+        for path_ in source_files(folder):
+            f, rd, h = _reader(path_)
+            ix = {k: h.index(k) for k in ("ApprovalFiscalYear", "LoanStatus", "FirstDisbursementDate", "TermInMonths")}
+            with f:
+                for r in rd:                          # the population's inclusion rules, in the same order
+                    fy = _num(r[ix["ApprovalFiscalYear"]])
+                    if fy is None or fy < C.BENCHMARK_FIRST_FY:
+                        continue
+                    fd = parse_date(r[ix["FirstDisbursementDate"]]) if r[ix["FirstDisbursementDate"]].strip() else None
+                    if r[ix["LoanStatus"]].strip() == C.CANCELLED_STATUS or fd is None:
+                        continue
+                    band.append(_band(_num(r[ix["TermInMonths"]]) or 0))
+        _check_bands(band, pop)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            C.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(json.dumps({"version": TERMBAND_VERSION, "signature": pop["signature"],
+                                    "loans": len(band)}).encode("utf-8") + b"\n")
+                f.write(band.tobytes())
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            files = sorted(C.CACHE_DIR.glob("benchmark_termband_*.bin"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in [p for p in files if p != path][TERMBAND_KEEP - 1:]:
+                old.unlink()
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    _TERMBANDS[key] = band
+    return band
+
+
+def with_cre_term(pop, folder, months, progress=print):
+    """The population with flags bit 0 = is_cre(term, months). 120: the population itself (unchanged)."""
+    if months == C.BENCHMARK_CRE_MIN_TERM:
+        return pop
+    if months not in C.CRE_TERM_CHOICES:
+        raise ValueError(f"CRE term threshold {months!r} is not supported (120 or 180 months only)")
+    band = term_bands(folder, progress)
+    lim = 2 if months == 180 else 1
+    flags = array("b", ((f & ~1) | (b >= lim) for f, b in zip(pop["flags"], band)))
+    return dict(pop, flags=flags)
+
+
+def aggregate_cre(folder, progress=print, threshold=None, window=None, months=C.BENCHMARK_CRE_MIN_TERM):
+    """aggregate() with the Non-CRE / CRE groups at a CRE term threshold of `months`. 120: exactly aggregate(),
+    caches included. 180: grouped in memory from the population and the term-band file; no aggregate cache is read
+    or written (the existing benchmark caches are never touched)."""
+    if months == C.BENCHMARK_CRE_MIN_TERM:
+        return aggregate(folder, progress, threshold, window)
+    t = C.BENCHMARK_STANDARD_MIN if threshold is None else int(threshold)
+    pop = population(folder, progress)
+    data = _grouped(with_cre_term(pop, folder, months, progress), pop["signature"], t, window)
+    data["threshold"] = t
+    data["cre_term_months"] = months
     return data
 
 
