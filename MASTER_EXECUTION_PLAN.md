@@ -237,6 +237,29 @@ Independent validation: the integration and gates are run by a reviewer that did
 
 **Validation:** gates I-1 to I-8 (§8.6) repeated independently against `e2da3f8`, with the approved configuration as "on" and the kill switch as "off", plus R-17 recomputed independently. No deployment until the gates pass and the owner authorizes.
 
+### 8.8 NAICS N/A exclusion: population differences and benchmark comparability (R-5, client decision 1)
+
+**What the exclusion removes.** The SBA's N/A industry (no NAICS code) is the same population for every lender of a release. It is small among FY2000-onward approvals (16,875 loans, $3.87B in 20260930) but large over every approval year (about $37B of originations), because older SBA loans often carry no NAICS code. Lenders without N/A loans (US Metro, FinWise) are unaffected: their industry list has no N/A row.
+
+**Impact on the SBA comparison (with N/A → without; release 20260930 unless noted; measured on `release-2026-12-08`):**
+
+| Lender | Bank N/A loans | SBA orig. (all years) | Cum. prepayment, age 5 | Implied CPR, age 5 | Implied CPR, age 10 | Cum. loss, age 10 | SBA PIF rate, last full year | SBA liquidation rate |
+|---|---|---|---|---|---|---|---|---|
+| United Business Bank | 76 | $459.7B → $422.4B | 36.93% → 41.10% | 8.81% → 10.05% | 10.62% → 11.47% | 7.00% → 7.24% | 11.77% → 11.78% | 0.65% → 0.65% |
+| Bank of Hope | 1,029 | $501.1B → $463.9B | 37.33% → 41.16% | 8.92% → 10.06% | 10.73% → 11.52% | 7.08% → 7.30% | 11.87% → 11.88% | 0.66% → 0.66% |
+| Shoreham Bank | 138 | $400.0B → $362.7B | 35.99% → 40.70% | 8.54% → 9.92% | 10.41% → 11.33% | 6.91% → 7.17% | 11.87% → 11.89% | 0.63% → 0.63% |
+| US Metro Bank (20260630) | 0 | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
+| FinWise Bank (20260630) | 0 | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
+
+Annual rates barely move (the N/A loans are mostly closed); cumulative and loan-age measures move materially (+3.8 to +4.7 points of cumulative prepayment at age 5; +1.1 to +1.4 points of Implied CPR).
+
+**Confirmed "All SBA 7(a) industry-matched" groups (FY2000 onward; Benchmark tab, Executive scorecard, Excel workbook), if N/A were also excluded there (not done in this release, Q-11):** UBB loans 1,223,158 → 1,206,283; cumulative default 6.87% → 6.76%; severity 66.62% → 66.72%; cumulative loss 4.57% → 4.51%. Bank of Hope 6.94% → 6.84%, 66.90% → 67.00%, 4.64% → 4.58%. Shoreham 6.85% → 6.72%, 66.47% → 66.60%, 4.55% → 4.48%. US Metro and FinWise unchanged. **Workbook impact** (lenders with N/A loans only): PerformanceSummary benchmark columns X:CE — totals (rows 6 and 60), the vintage rows 1999–2012 (All, Small, Non-CRE groups; 1999–2006 for Standard and CRE; later vintages have no SBA N/A loans), and the N/A sector row; the hidden Combined_* sheets that feed them; Benchmark_Notes ("Lender's industry list" count and its N/A note); the Validation / Generation_Info industry count. FalconBridge's reference workbooks (FinWise, US Metro) have no N/A row, so their exact reproduction is not affected.
+
+**Comparability statement for the release.**
+1. Live SBA industry comparisons (Industries tab, Benchmark tab industry table, Prepayments SBA rates and by-industry, year selector, SBA triangles, SBA loan-age curves and SBA Implied CPR) exclude N/A and missing, as approved.
+2. The bank's portfolio-level static pool, loan-age curves and Implied CPR include the bank's N/A loans (portfolio totals preserved, R-5). Bank-vs-SBA loan-age comparisons therefore compare the whole bank portfolio with an SBA population of the bank's classified industries. The bank's N/A share is small (UBB 76 loans, 1.1% of original amount), so the bank-side effect is minor; the SBA-side effect is the one quantified above.
+3. The confirmed "All SBA 7(a) industry-matched" groups, the SBA side of the CRE / Non-CRE comparison, Compare Lenders benchmark columns, Excel workbooks, audit downloads and saved analyses still include N/A; every live view that shows them says so. Until Q-11 is answered, figures from the two SBA populations must not be combined or compared directly.
+
 ## 9. Flexible loan population analysis (client meeting 2026-12-08): assessment, NOT started
 
 Status: **assessment only; no development until the owner approves.** Separate from release R-2026-12-08b (§8.7), which continues unchanged.
