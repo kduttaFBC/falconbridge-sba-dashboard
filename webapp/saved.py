@@ -17,6 +17,7 @@ import json
 import uuid
 from datetime import datetime
 
+from . import benchmark_analysis as BA
 from . import settings
 from .jobs import JOB_ID
 
@@ -72,6 +73,7 @@ def basis(payload, selection=None):
 
 
 def save(owner, payload, job_id, view, selection=None):
+    payload = BA.strip(payload)              # provisional methodology is never stored in a client record
     a = {"id": uuid.uuid4().hex, "owner": owner, "created": datetime.now().isoformat(timespec="seconds"),
          "schema": SCHEMA, "criteria": payload["criteria"], "view": view, "job_id": job_id,
          "basis": basis(payload, selection), "payload": payload}

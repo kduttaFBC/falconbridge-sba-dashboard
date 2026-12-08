@@ -6,6 +6,7 @@ import threading
 from datetime import date
 from collections import OrderedDict
 
+from . import benchmark_analysis as BA
 from . import generator_bridge as GB
 from . import settings
 from . import eligibility as EL
@@ -267,6 +268,8 @@ def _compute(period, sel, threshold, horz):
     payload["static_pool"] = static_pool(rows, sector_labels, as_of, payload)
     payload["activity"] = LA.compute(rows, status_map(), as_of)        # Phase 1 lending activity (lending_activity.py)
     payload["prepayment"] = prepayment(period, rows, as_of, horz)       # prepayment analytics (prepayment.py)
+    if settings.ENABLE_PENDING_METHODOLOGY:      # Stream C, PROVISIONAL: never saved or audited (BA.strip)
+        payload[BA.PAYLOAD_KEY] = benchmark_static_pool(period, sector_labels, horz)
     payload["eligibility"] = EL.reconcile(ext, rows, as_of, status_map(), horz, bank["fy2000"]["total"]["total"],
                                           benchmark["total"]["total"], B.totals(bdata), sector_labels)
     payload["source_notes"] = SN.for_bank(period, sel["cert"], payload)
@@ -287,6 +290,17 @@ def prepayment(period, rows, as_of, horz):
         return PP.panel(rows, as_of, None, benchmark_note="The industry-matched SBA benchmark for prepayments and "
                         "liquidations is shown for Full history only.")
     return PP.panel(rows, as_of, PP.release_grid(GB.periods()[period], progress=lambda *_: None))
+
+
+def benchmark_static_pool(period, sector_labels, horz):
+    """PROVISIONAL SBA benchmark static pool section (benchmark_analysis.py; methodology pending client confirmation):
+    SBA triangles, liquidation / charge-off / loss severity by vintage and pooled loan-age curves from the release grid
+    (its release cache). The grid has no approval-date dimension: under a filtering horizon it is shown for Full
+    history only, with a note (as the prepayment benchmark, U-7). A failure is reported in the section, never hidden."""
+    try:
+        return BA.build(GB.periods()[period], sector_labels, horizon_filtered=bool(horz.get("filter")))
+    except Exception as e:                                     # noqa: BLE001 - shown on the panel
+        return {"provisional": True, "label": BA.LABEL, "error": f"{type(e).__name__}: {e}"}
 
 
 def horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of, n_industries):
