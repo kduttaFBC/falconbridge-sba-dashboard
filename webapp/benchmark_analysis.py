@@ -40,6 +40,7 @@ SETTINGS = {
     "loan_age_method": "weighted_observed",
     "loan_age_include_partial": False,
     "loan_age_min_loans": 10,
+    "loan_age_min_vintages": 5,
     "loan_age_first_vintage": None,
     "loan_age_last_vintage": None,
 }
@@ -74,6 +75,9 @@ def validate(overrides):
     m = s["loan_age_min_loans"]
     if isinstance(m, bool) or not isinstance(m, int) or m < 0:
         raise SettingsError(f"loan_age_min_loans must be a whole number >= 0, not {m!r}")
+    mv = s["loan_age_min_vintages"]
+    if isinstance(mv, bool) or not isinstance(mv, int) or mv < 1:
+        raise SettingsError(f"loan_age_min_vintages must be a whole number >= 1, not {mv!r}")
     a, b = (_vintage(k, s[k]) for k in ("loan_age_first_vintage", "loan_age_last_vintage"))
     if a is not None and b is not None and a > b:
         raise SettingsError("loan_age_first_vintage must not be after loan_age_last_vintage")
@@ -106,7 +110,9 @@ def describe(s):
              "weighted_observed" else "simple average of each contributing vintage's own curve")
             + ("; the partial as-of year counts as observed" if s["loan_age_include_partial"] else
                "; complete calendar years only (the partial as-of year is excluded)")
-            + f"; ages with fewer than {s['loan_age_min_loans']} loans are flagged" + rng)
+            + f"; ages with fewer than {s['loan_age_min_loans']} loans are flagged"
+            + f"; ages with fewer than {s['loan_age_min_vintages']} contributing vintages are not shown (calculated and "
+              "retained)" + rng)
     return {"population": pop, "liquidation": liq, "pooling": pool}
 
 
@@ -127,16 +133,34 @@ def by_vintage(tri, measure):
     return out
 
 
+# Historical indicators of the SBA prepayment loan-age rows (never of loss; same labels and meanings as Stream B)
+PRE_2005_LABEL = "Includes pre-2005 vintages"
+PRE_2005_TEXT = ("Includes pre-2005 vintages (informational): at least one contributing vintage was first disbursed "
+                 "before 2005. The SBA data date every pre-2005 payoff as 2005, so for those vintages the cumulative "
+                 "total is complete but the timing of early payoffs is approximate.")
+UNDERSTATED_LABEL = "Payoffs dated 2005 \u2014 understated"
+UNDERSTATED_TEXT = ("Payoffs dated 2005 \u2014 understated (warning): at this age at least one contributing vintage V "
+                    "has V + age < 2005, i.e. its window ends before 2005; payoffs that occurred within that window are "
+                    "recorded in 2005, so cumulative prepayment at this age is understated.")
+
+
 def loan_age(tri, s):
-    """loan_age.pooled_curves with the settings, each age flagged for small samples and the pre-2005 payoff dating."""
+    """loan_age.pooled_curves with the settings (calculation unchanged). Each age carries the two prepayment
+    indicators and `suppressed` (fewer contributing vintages than loan_age_min_vintages: kept, not displayed)."""
     pc = LA.pooled_curves(tri, method=s["loan_age_method"], include_partial=s["loan_age_include_partial"],
                           min_loans=s["loan_age_min_loans"], first_vintage=s["loan_age_first_vintage"],
                           last_vintage=s["loan_age_last_vintage"])
     for a in pc["ages"]:
         pre = [y for y in a["vintages"] if y < SP.PIF_DATES_FROM]
-        a["pre_pif_dates_vintages"] = len(pre)
+        a["pre_2005_vintages"] = len(pre)
+        a["includes_pre_2005_vintages"] = bool(pre)                     # informational
         # payoffs before PIF_DATES_FROM are dated PIF_DATES_FROM: a cumulative through V+k < PIF_DATES_FROM misses them
-        a["pif_timing_distorted"] = any(y + a["age"] < SP.PIF_DATES_FROM for y in pre)
+        a["payoffs_dated_2005_understated"] = any(y + a["age"] < SP.PIF_DATES_FROM for y in a["vintages"])  # warning
+        a["suppressed"] = a["n_vintages"] < s["loan_age_min_vintages"]
+    pc["min_vintages"] = s["loan_age_min_vintages"]
+    pc["indicators"] = {"includes_pre_2005_vintages": {"label": PRE_2005_LABEL, "kind": "info", "text": PRE_2005_TEXT},
+                        "payoffs_dated_2005_understated": {"label": UNDERSTATED_LABEL, "kind": "warning",
+                                                           "text": UNDERSTATED_TEXT}}
     return pc
 
 

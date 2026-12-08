@@ -112,9 +112,57 @@ def test_triangle_newest_first_and_pre2005_flags(grid):
     assert {r["year"]: r["pif_timing_unreliable"] for r in s["by_vintage"]}[2003] is True
     for a in s["loan_age"]["ages"]:
         has_pre = 2003 in a["vintages"]
-        assert a["pre_pif_dates_vintages"] == int(has_pre)
-        assert a["pif_timing_distorted"] == (has_pre and 2003 + a["age"] < 2005)
-    assert s["loan_age"]["ages"][0]["pif_timing_distorted"] and not s["loan_age"]["ages"][2]["pif_timing_distorted"]
+        assert a["pre_2005_vintages"] == int(has_pre) and a["includes_pre_2005_vintages"] == has_pre
+        assert a["payoffs_dated_2005_understated"] == (has_pre and 2003 + a["age"] < 2005)
+    ages = s["loan_age"]["ages"]
+    assert ages[0]["payoffs_dated_2005_understated"] and not ages[2]["payoffs_dated_2005_understated"]
+    ind = s["loan_age"]["indicators"]
+    assert ind["includes_pre_2005_vintages"]["label"] == "Includes pre-2005 vintages"
+    assert ind["includes_pre_2005_vintages"]["kind"] == "info"
+    assert ind["payoffs_dated_2005_understated"]["label"] == "Payoffs dated 2005 \u2014 understated"
+    assert ind["payoffs_dated_2005_understated"]["kind"] == "warning"
+    assert "timing of early payoffs is approximate" in ind["includes_pre_2005_vintages"]["text"]
+    assert "cumulative prepayment at this age is understated" in ind["payoffs_dated_2005_understated"]["text"]
+
+
+def test_understated_boundary_v_plus_age_2004_vs_2005():
+    """V + age = 2004: the window ends before 2005 -> understated; V + age = 2005 -> not (only informational)."""
+    g = BSP.grid_from_rows([loan("2004-03-01", 100000, pif="2005-02-01", status="P I F"),
+                            loan("2006-03-01", 100000)], AS_OF)
+    s = BA.section(g, ["X"], dict(BA.SETTINGS, loan_age_min_vintages=1))
+    a = {x["age"]: x for x in s["loan_age"]["ages"]}
+    assert a[0]["vintages"] == [2004, 2006] and a[0]["payoffs_dated_2005_understated"]          # 2004 + 0 = 2004
+    assert a[0]["includes_pre_2005_vintages"]
+    assert a[1]["vintages"] == [2004, 2006] and not a[1]["payoffs_dated_2005_understated"]      # 2004 + 1 = 2005
+    assert a[1]["includes_pre_2005_vintages"]
+    g2 = BSP.grid_from_rows([loan("2005-03-01", 100000), loan("2006-03-01", 100000)], AS_OF)
+    for x in BA.section(g2, ["X"], dict(BA.SETTINGS, loan_age_min_vintages=1))["loan_age"]["ages"]:
+        assert not x["includes_pre_2005_vintages"] and not x["payoffs_dated_2005_understated"]
+
+
+def test_min_vintages_setting_and_suppression(grid):
+    assert BA.SETTINGS["loan_age_min_vintages"] == 5
+    assert BA.effective_settings({BA.ENV_VAR: '{"loan_age_min_vintages": 2}'})["loan_age_min_vintages"] == 2
+    for bad in ('{"loan_age_min_vintages": 0}', '{"loan_age_min_vintages": true}', '{"loan_age_min_vintages": "5"}',
+                '{"loan_age_min_vintages": 1.5}'):
+        with pytest.raises(BA.SettingsError):
+            BA.effective_settings({BA.ENV_VAR: bad})
+    assert "fewer than 5 contributing vintages are not shown" in BA.describe(BA.SETTINGS)["pooling"]
+    s1 = BA.section(grid, ["X", "Y"], dict(BA.SETTINGS, loan_age_min_vintages=1))
+    s3 = BA.section(grid, ["X", "Y"], dict(BA.SETTINGS, loan_age_min_vintages=3))
+    assert s3["loan_age"]["min_vintages"] == 3
+    assert len(s1["loan_age"]["ages"]) == len(s3["loan_age"]["ages"])                  # nothing dropped
+    for a, b in zip(s1["loan_age"]["ages"], s3["loan_age"]["ages"]):
+        assert a["suppressed"] is False and b["suppressed"] == (b["n_vintages"] < 3)
+        assert {k: v for k, v in a.items() if k != "suppressed"} == {k: v for k, v in b.items() if k != "suppressed"}
+    assert any(b["suppressed"] for b in s3["loan_age"]["ages"]) and not all(b["suppressed"] for b in s3["loan_age"]["ages"])
+    assert s1["loan_age"]["prepay_curve"] == s3["loan_age"]["prepay_curve"]               # calculation unchanged
+
+
+def test_view_discloses_suppressed_ages_and_indicators():
+    src = (ROOT / "webapp" / "templates" / "dashboard.html").read_text()
+    assert "not shown: fewer than ${int(LA_.min_vintages)} contributing vintages (setting). The figures are calculated and retained." in src
+    assert "ages.filter((a) => !a.suppressed)" in src and "tag-w" in src and "tag-i" in src
 
 
 @pytest.mark.parametrize("pop", ["industry_matched", "all_sba"])
@@ -134,7 +182,7 @@ def test_section_equals_direct_calls(grid, pop, method, partial):
     la = s["loan_age"]
     assert la["prepay_curve"] == pc["prepay_curve"] and la["loss_curve"] == pc["loss_curve"]
     for a, b in zip(la["ages"], pc["ages"]):
-        assert {k: a[k] for k in b} == b
+        assert {k: a[k] for k in b} == b and a["suppressed"] == (a["n_vintages"] < 5)
     assert s["provisional"] is True and s["settings"] == st and s["population"]["kind"] == pop
     if pop == "industry_matched":
         assert s["population"]["industries"] == 1 and s["population"]["loans"] == 4          # X: 2020 x3, 2021 x1
