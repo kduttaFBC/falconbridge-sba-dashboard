@@ -37,7 +37,7 @@
 
     <section class="card">
       <div class="sec-head"><h2>Unguaranteed exposure by industry</h2><span class="muted" id="act-ind-scope">full history &middot; original amounts</span></div>
-      <div id="act-ind"></div>
+      <div id="act-ind"></div>{% if payload.provisional_naics and payload.provisional_naics.views.lending_activity %}{% with nx = payload.provisional_naics %}<div class="limit nx-note" id="nx-act"><strong>{{ nx.label }}.</strong> {{ nx.views.lending_activity.reconcile.text }}<br><span class="fine">{{ nx.settings_text }}</span></div>{% endwith %}{% endif %}
       <div class="sec-head act-sub"><h3>Industry by origination year</h3>
         <span class="seg small" id="act-heat-m" role="group" aria-label="Heatmap measure"><button type="button" data-v="gross" class="on">Gross</button><button type="button" data-v="unguar">Original unguaranteed</button><button type="button" data-v="loans">Loans</button></span></div>
       <div class="act-heat-wrap"><div id="act-heat"></div></div>

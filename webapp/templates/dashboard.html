@@ -187,7 +187,7 @@
     <section class="card" id="i-chart-card"><div class="sec-head"><h2>Industry exposure</h2>
       <span class="muted">top 10 industries by original gross amount (% of Total Orig.)</span></div>
       <div class="cv tall"><canvas id="c-ind"></canvas></div></section>
-    <section class="card"><div id="t-ind"></div></section>
+    <section class="card"><div id="t-ind"></div>{% if payload.provisional_naics and payload.provisional_naics.views.industries_tab %}{% with nx = payload.provisional_naics %}<div class="limit nx-note" id="nx-ind"><strong>{{ nx.label }}.</strong> {{ nx.views.industries_tab.reconcile.text }}<br><span class="fine">{{ nx.settings_text }}</span></div>{% endwith %}{% endif %}</section>
   </div>
   <div class="sub" id="sub-subprograms">
     <section class="card"><div class="sec-head"><h2>Subprograms</h2><span class="muted">FalconBridge display labels &middot; {{ jbase }}</span></div>
@@ -213,8 +213,8 @@
       <p class="limit" id="pp-limit" hidden></p>
     </section>
     <section class="card" id="pp-tables"><div class="sec-head"><h2>Annual figures</h2><span class="muted">bank and SBA benchmark &middot; original gross amounts</span></div>
-      <div class="tscroll" id="t-pp-year"></div>
-      <details><summary><strong>By industry, <span id="pp-ind-year"></span></strong> <span class="muted">(bank's industries with an opening balance)</span></summary><div class="tscroll" id="t-pp-ind"></div></details>
+      <div class="tscroll" id="t-pp-year"></div>{% if payload.provisional_naics and payload.provisional_naics.views.prepayment_benchmark %}{% with b = payload.provisional_naics.views.prepayment_benchmark %}<div class="limit nx-note" id="nx-pp-bench"><strong>{{ payload.provisional_naics.label }}.</strong> SBA benchmark without the N/A industry: {{ "{:,}".format(b.loans_after) }} SBA loans in {{ b.industries_after }} industries (confirmed benchmark: {{ "{:,}".format(b.loans_before) }} loans in {{ b.industries_before }} industries).<br><span class="fine">{{ payload.provisional_naics.settings_text }}</span></div>{% endwith %}{% endif %}
+      <details><summary><strong>By industry, <span id="pp-ind-year"></span></strong> <span class="muted">(bank's industries with an opening balance)</span></summary><div class="tscroll" id="t-pp-ind"></div>{% if payload.provisional_naics and payload.provisional_naics.views.prepayment_industry %}{% with nx = payload.provisional_naics %}<div class="limit nx-note" id="nx-pp"><strong>{{ nx.label }}.</strong> {{ nx.views.prepayment_industry.reconcile.text }}<br><span class="fine">{{ nx.settings_text }}</span></div>{% endwith %}{% endif %}</details>
       <details><summary><strong>Cumulative prepayment by vintage</strong> <span class="muted">(original amount of the vintage's loans paid in full &divide; the vintage's original amount)</span></summary><div class="tscroll" id="t-pp-cum"></div></details>
     </section>
   </div>
@@ -898,7 +898,18 @@
     document.getElementById("s-note").textContent = notes.join(" ") + pyNote();
   }
 
-  // ------------------------------------------------------------ navigation
+  // ------------------------------------------------------------ navigation{% if payload.provisional_naics %}
+  // R-5, PROVISIONAL (pending-methodology switch on only): industry tables without N/A / missing NAICS. The rows come
+  // from the server (webapp/naics_exclusion.py); they stand in for B.full.total.industry while a scoped view renders.
+  const NXV = P.provisional_naics.views;
+  const nxSwap = (rows, flag, f) => function () {
+    const keep = B.full.total.industry, keepFlag = SUF.industry_chart;
+    B.full.total.industry = rows; if (flag !== undefined) SUF.industry_chart = flag;
+    try { return f.apply(this, arguments); } finally { B.full.total.industry = keep; SUF.industry_chart = keepFlag; }
+  };
+  if (NXV.industries_tab) industries = nxSwap(NXV.industries_tab.rows, NXV.industries_tab.industry_chart, industries);
+  if (NXV.lending_activity) window.FBXActivity = {render: nxSwap(NXV.lending_activity.table_rows, undefined, window.FBXActivity.render)};
+{% endif %}
   const TABS = ["executive", "activity", "analysis", "benchmark", "reports"];
   if (!TABS.includes(tab)) tab = "executive";
   function render() {

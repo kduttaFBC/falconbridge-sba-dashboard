@@ -33,6 +33,7 @@ JOB_TIMEOUT = int(os.environ.get("FBX_JOB_TIMEOUT", "300"))
 # rc1: lenders whose raw loan rows the web process keeps in memory (about 0.3-0.4 GiB each for the largest lenders).
 # 1 bounds the web process; a lender's rows are read again when needed (no result changes). Was 4.
 BANK_CACHE = int(os.environ.get("FBX_BANK_CACHE", "1"))   # seconds; a generation is stopped after this
+ENABLE_PENDING_METHODOLOGY = os.environ.get("FBX_ENABLE_PENDING_METHODOLOGY","0")=="1"
 
 # Validated deliverables and client files: the app never writes inside these folders.
 PROTECTED_DIRS = [PROJECT_ROOT / d for d in ("output", "baseline", "reference", "source_data", "foia_processing")]

@@ -72,6 +72,8 @@ def basis(payload, selection=None):
 
 
 def save(owner, payload, job_id, view, selection=None):
+    if "provisional_naics" in payload:      # R-5 provisional display copy (pending client confirmation): never saved
+        raise ValueError("a provisional payload (provisional_naics) must not be saved; save the AN.compute payload")
     a = {"id": uuid.uuid4().hex, "owner": owner, "created": datetime.now().isoformat(timespec="seconds"),
          "schema": SCHEMA, "criteria": payload["criteria"], "view": view, "job_id": job_id,
          "basis": basis(payload, selection), "payload": payload}
