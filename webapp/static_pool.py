@@ -86,6 +86,12 @@ def compute(rows, sector_labels, as_of, vintage_loans):
             dx_col_co[v] += amt
         elif cy in co[v]:
             co[v][cy] += amt
+    return result(years, orig, pif, co, dx_row, dx_col_pif, dx_col_co, excluded, as_of, vintage_loans)
+
+
+def result(years, orig, pif, co, dx_row, dx_col_pif, dx_col_co, excluded, as_of, vintage_loans):
+    """The sheet's figures from the summed dollars (compute's accumulators, in the same layout). Shared with the
+    release-wide benchmark grid (webapp.benchmark_static_pool), so both populations are displayed by one definition."""
     last_obs = min(as_of.year, LAST)
     out = []
     for v in years:

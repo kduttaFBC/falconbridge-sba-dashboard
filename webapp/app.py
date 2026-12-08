@@ -830,6 +830,7 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
     borrower name, street, city or ZIP."""
     if section not in AX.SECTIONS:
         raise HTTPException(400, "Unknown audit section.")
+    payload = AN.BA.strip(payload)          # provisional methodology is never in an audit download
     if payload.get("empty") or "bank" not in payload:
         raise HTTPException(409, "No loans in this analysis: there is nothing to audit.")
     if section == "prepayment" and not (payload.get("prepayment") or {}).get("available"):

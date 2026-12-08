@@ -280,7 +280,41 @@
       same rule (GrossApproval rounded to whole dollars &gt; ${{ "{:,}".format(c.threshold) }}) to the bank's loans; the bank's
       original portfolio measures are on the Executive Portfolio screen. Workbook sheet: Threshold_Analysis.</p>
     <div class="seg small" id="hsel"><button type="button" data-h="full">{{ "Selected period" if hzf else "Full history" }}</button><button type="button" data-h="fy2000">{{ "Selected period, FY2000 onward" if hzf else "FY2000 onward" }}</button></div>
-    <div id="t-split"></div></details>
+    <div id="t-split"></div></details>{% if payload.benchmark_static_pool %}
+  <style>#bsp-card .bsp-block { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; } #bsp-card .bsp-block h3 { margin: 4px 0 6px; } #bsp-card .tag-w { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #bsp-card .tag-i { color: var(--accent); border-color: var(--accent); }</style>
+  <details class="card enh" id="bsp-card"><summary><h2 class="inline-h">SBA static pool (provisional)</h2> <span class="badge">Provisional &mdash; methodology pending client confirmation</span>
+    <span class="muted">SBA benchmark triangles, loan age, liquidation and charge-offs</span></summary>
+    <p class="limit" id="bsp-error" hidden></p>
+    <div id="bsp-body">
+    <p class="fine" id="bsp-basis"></p>
+    <p class="limit" id="bsp-horizon" hidden></p>
+    <section class="bsp-block" id="bsp-tri"><h3>Triangle tables <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+      <p class="fine bsp-settings"></p>
+      <span class="seg small" id="bsp-unit"><button type="button" data-bu="pct">% of vintage original amount</button><button type="button" data-bu="mm">$ millions</button></span>
+      <p class="fine" id="bsp-t-note"></p>
+      <details open><summary><strong>SBA paid in full by vintage and paid-in-full year</strong></summary><div class="tscroll" id="t-bsp-pif"></div></details>
+      <details><summary><strong>SBA gross charge-offs by vintage and charge-off year</strong></summary><div class="tscroll" id="t-bsp-co"></div></details>
+    </section>
+    <section class="bsp-block" id="bsp-age"><h3>Loan age analysis <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+      <p class="fine bsp-settings"></p>
+      <div class="grid2">
+        <figure class="chart"><figcaption>SBA cumulative prepayment % by loan age <span>x: years since first disbursement</span></figcaption><div class="cv"><canvas id="c-bsp-pif"></canvas></div></figure>
+        <figure class="chart"><figcaption>SBA cumulative loss % by loan age <span>gross charge-offs &middot; own % scale</span></figcaption><div class="cv"><canvas id="c-bsp-co"></canvas></div></figure>
+      </div>
+      <ul class="facts-list caveat" id="bsp-age-notes"></ul>
+      <div class="tscroll" id="t-bsp-age"></div>
+    </section>
+    <section class="bsp-block" id="bsp-liq"><h3>Liquidation and charge-off analysis by vintage <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+      <p class="fine bsp-settings"></p>
+      <ul class="facts-list sp-defs" id="bsp-liq-defs"></ul>
+      <div class="tscroll" id="t-bsp-liq"></div>
+    </section>
+    <section class="bsp-block" id="bsp-pp"><h3>SBA prepayment <span class="badge">Provisional &mdash; methodology pending client confirmation</span></h3>
+      <p class="fine bsp-settings"></p>
+      <p class="fine" id="bsp-pp-text"></p>
+    </section>
+    </div></details>
+{% endif %}
 </div>
 
 <!-- ============================================================ Methodology & Reports -->
@@ -961,7 +995,90 @@
   document.querySelectorAll(".subnav button").forEach((b) => b.addEventListener("click", () => { sub = b.dataset.sub; analysis(); }));
   document.querySelectorAll("#bgsel button").forEach((b) => b.addEventListener("click", () => { bg = b.dataset.g; benchmark(); }));
   document.querySelectorAll("#hsel button").forEach((b) => b.addEventListener("click", () => { hist = b.dataset.h; benchmark(); }));
-  document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));
+  document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));{% if payload.benchmark_static_pool %}
+  // ------------------------------------------------------------ SBA static pool (PROVISIONAL; benchmark_analysis.py)
+  const BSPD = P.benchmark_static_pool;
+  let bspUnit = "pct";
+  function bspPanel() {
+    const err = document.getElementById("bsp-error"), body = document.getElementById("bsp-body");
+    if (BSPD.error) { err.hidden = false; body.hidden = true; err.textContent = "SBA static pool not available: " + BSPD.error; return; }
+    const Q = BSPD, ST = Q.settings_text, PO = Q.population, F = Q.pif_dates_from;
+    const popLine = `Benchmark population: ${int(PO.loans)} SBA 7(a) loans (${money(PO.orig_mm * 1e6)} original gross amount, vintages ${Q.years[0]}–${yl(Q.last_observed_year)}) in ${int(PO.industries)} ` +
+      `${PO.kind === "industry_matched" ? "industries (the bank's industries)" : "industries (all SBA)"}.`;
+    document.getElementById("bsp-basis").innerHTML = esc(popLine) +
+      (PO.industries_missing.length ? ` ${int(PO.industries_missing.length)} of the bank's industries have no SBA loan in the release.` : "") +
+      (PO.date_exception_loans ? ` ${int(PO.date_exception_loans)} loan(s) first disbursed after ${esc(Q.as_of)} are date exceptions and are in no row.` : "") +
+      ` Release as of ${esc(Q.as_of)}. Calculation: ${esc(Q.version)}.`;
+    const hz = document.getElementById("bsp-horizon");
+    hz.hidden = !Q.horizon_note; hz.textContent = Q.horizon_note || "";
+    const sets = `<strong>Settings in effect</strong> (open client questions; not final): population: ${esc(ST.population)}; liquidation measure: ${esc(ST.liquidation)}; loan-age pooling: ${esc(ST.pooling)}. ${esc(popLine)}`;
+    document.querySelectorAll("#bsp-card .bsp-settings").forEach((p) => p.innerHTML = sets);
+    // Triangle tables: the layout of the bank's Workbook tables (Portfolio Analysis > Static pool), newest vintage first
+    const V = Q.triangle, first = Math.min(...V.map((v) => v.year)), yrs = Q.years.filter((y) => y >= first), off = Q.years.indexOf(first);
+    document.querySelectorAll("#bsp-unit button").forEach((b) => b.classList.toggle("on", b.dataset.bu === bspUnit));
+    const cell = (x) => x === null ? "" : x ? (bspUnit === "pct" ? pct(x) : x.toFixed(3)) : '<span class="muted" title="0">–</span>';
+    const head = (cum, extra) => ["Vintage", "# of Loans", "Orig ($mm)"].concat(extra).concat([cum]).concat(yrs.map((y) => String(yl(y))));
+    const rowOf = (v, mm, cum, extra, pifRow) => {
+      const vals = mm.map((x, i) => !pifRow && Q.years[i] < v.year ? null : bspUnit === "pct" ? x / v.orig_mm : x);
+      return {cells: [esc(yl(v.year)) + (v.orig_n < 10 ? ' <span class="tag-s">small sample</span>' : "") +
+        (pifRow && v.pif_timing_unreliable ? ` <span class="tag-s">timing before ${F} not reliable</span>` : ""), int(v.orig_n), v.orig_mm.toFixed(3)]
+        .concat(extra).concat([pct(cum)]).concat(vals.slice(off).map(cell))};
+    };
+    document.getElementById("t-bsp-pif").innerHTML = table(head("Cumulative PIF (%)", []), V.map((v) => rowOf(v, v.pif_mm, v.pif_cum, [], true)), "sp");
+    document.getElementById("t-bsp-co").innerHTML = table(head("Cumulative Charge-off (%)", ["Charge-offs ($mm)"]), V.map((v) => rowOf(v, v.co_mm, v.co_cum, [v.co_total_mm.toFixed(3)], false)), "sp");
+    document.getElementById("bsp-t-note").textContent = `Same layout as the bank's Workbook tables (Portfolio Analysis › Static pool): rows = vintage (year of first disbursement), most recent first, columns = year paid in full or charged off. ` +
+      `"–" = zero. Charge-off % cells before the vintage year are blank. # of Loans = SBA loans first disbursed in the vintage year. Paid-in-full dates: the SBA FOIA data have no paid-in-full date before ${F}; loans paid in full earlier carry a ${F} date, ` +
+      `so for vintages before ${F} (tagged) the cumulative total is preserved but the timing of payoffs before ${F} is not reliable.` + pyNote();
+    // Loan age analysis: loan_age.pooled_curves on the SBA triangle; ages below the minimum vintage count are kept in
+    // the payload (suppressed) but neither drawn nor tabulated
+    const LA_ = Q.loan_age, IND = LA_.indicators, A = LA_.ages.filter((a) => !a.suppressed), ks = A.map((a) => a.age);
+    const HID = LA_.ages.filter((a) => a.suppressed).map((a) => a.age);
+    const spans = HID.reduce((acc, k) => { const l = acc[acc.length - 1]; if (l && l[1] === k - 1) l[1] = k; else acc.push([k, k]); return acc; }, [])
+      .map(([a, b]) => a === b ? String(a) : `${a}–${b}`);
+    const caveat = (x) => { const s = x.text.startsWith(x.label) ? x.text.slice(x.label.length).replace(/^\s*\([^)]*\):\s*/, "") : x.text; return s.charAt(0).toUpperCase() + s.slice(1); };   // tag already names it
+    const tagI = (a) => a.includes_pre_2005_vintages ? `<span class="tag-s tag-i" title="${esc(IND.includes_pre_2005_vintages.text)}">${esc(IND.includes_pre_2005_vintages.label)}</span>` : "";
+    const tagW = (a) => a.payoffs_dated_2005_understated ? ` <span class="tag-s tag-w" title="${esc(IND.payoffs_dated_2005_understated.text)}">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span>` : "";
+    const base = (a) => `${int(a.n_vintages)} vintages · ${int(a.loans)} loans` + (a.below_min_loans ? " · small sample" : "");
+    const extP = A.map((a) => base(a) + (a.includes_pre_2005_vintages ? " · " + IND.includes_pre_2005_vintages.label : "") + (a.payoffs_dated_2005_understated ? " · " + IND.payoffs_dated_2005_understated.label : ""));
+    const opt = {fmt: pct, options: {scales: {x: {grid: {display: false}, title: {display: true, text: "Loan age (years since first disbursement)", color: MUTED}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true}},
+      y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}};
+    if (document.getElementById("bsp-card").open) {
+      chart("c-bsp-pif", "line", ks, [line("SBA cumulative prepayment", A.map((a) => num(a.prepay_pct)), ORANGE, false, extP)], opt);
+      chart("c-bsp-co", "line", ks, [line("SBA cumulative loss", A.map((a) => num(a.loss_pct)), GREY, false, A.map(base))], opt);
+    }
+    document.getElementById("bsp-age-notes").innerHTML = [
+      esc(`Age k = years since the calendar year of first disbursement (0 = that year). At age k a vintage contributes if it has been observed through year vintage + k (last ${LA_.include_partial ? "observed" : "complete"} year: ${yl(LA_.last_complete_year)}), so the oldest ages rest on the oldest vintages only.`),
+      esc(LA_.method === "weighted_observed" ? "Value at age k = cumulative $ of the contributing vintages through their age k ÷ their original $ (dollar-weighted)." : "Value at age k = unweighted mean of the contributing vintages' own cumulative % at age k."),
+      esc("Prepayment: original amount of loans paid in full; loss: gross charge-off amount (no recoveries in the FOIA data). Original gross amounts, not current balances."),
+      `<span class="tag-s tag-i">${esc(IND.includes_pre_2005_vintages.label)}</span> ${esc(caveat(IND.includes_pre_2005_vintages))}`,
+      `<span class="tag-s tag-w">⚠ ${esc(IND.payoffs_dated_2005_understated.label)}</span> ${esc(caveat(IND.payoffs_dated_2005_understated))}`,
+      esc(`Ages with fewer than ${int(LA_.min_loans)} contributing loans are tagged "small sample" (shown, not dropped).`),
+      ...(HID.length ? [esc(`Age${HID.length > 1 ? "s" : ""} ${spans.join(", ")} not shown: fewer than ${int(LA_.min_vintages)} contributing vintages (setting). The figures are calculated and retained.`)] : []),
+    ].map((x) => `<li${x.includes("not shown: fewer than") ? ' id="bsp-suppressed"' : ""}>${x}</li>`).join("");
+    const rng = (a) => a.vintages.length ? `${a.vintages[0]}–${yl(a.vintages[a.vintages.length - 1])}` : "–";
+    document.getElementById("t-bsp-age").innerHTML = table(["Age (years)", "Contributing vintages", "Vintage range", "Eligible loans", "Original ($mm)", "Prepaid ($mm)", "Cumulative prepayment", "Prepayment indicators", "Gross charge-offs ($mm)", "Cumulative loss", "Flags"],
+      A.map((a) => ({cells: [String(a.age), int(a.n_vintages), rng(a), int(a.loans), a.orig_mm.toFixed(3), a.prepay_num_mm.toFixed(3), pct(a.prepay_pct),
+        tagI(a) + tagW(a), a.loss_num_mm.toFixed(3), pct(a.loss_pct), a.below_min_loans ? '<span class="tag-s">small sample</span>' : ""]})), "sp");
+    // Liquidation and charge-off analysis by vintage
+    const BV = Q.by_vintage;
+    document.getElementById("bsp-liq-defs").innerHTML = [
+      `<strong>Liquidation %</strong>: ${esc(ST.liquidation)} (setting; open client question).`,
+      "<strong>Gross charge-off %</strong>: gross charge-off amount ÷ the vintage's original gross amount (the workbook's loss measure; equals the Cumulative Charge-off column above).",
+      "<strong>Loss severity</strong>: gross charge-off amount ÷ original gross amount of the vintage's charged-off loans.",
+      `Charge-offs dated after ${esc(Q.as_of)} are date exceptions and are not counted.`,
+    ].map((t) => `<li>${t}</li>`).join("");
+    document.getElementById("t-bsp-liq").innerHTML = table(["Vintage", "# of Loans", "Orig ($mm)", "Charged off (#)", "Charged off, orig. ($mm)", "Gross charge-offs ($mm)", "Liquidation %", "Gross charge-off %", "Loss severity"],
+      BV.map((r) => ({cells: [esc(yl(r.year)) + (r.orig_n < 10 ? ' <span class="tag-s">small sample</span>' : ""), int(r.orig_n), r.orig_mm.toFixed(3), int(r.co_n), r.co_orig_mm.toFixed(3), r.co_mm.toFixed(3),
+        pct(r.liq_pct), pct(r.co_pct), r.severity === null ? "n/a" : pct(r.severity)]})), "sp");
+    document.getElementById("bsp-pp-text").innerHTML = "SBA annual paid-in-full and liquidation rates (industry-matched benchmark, Full history) and SBA cumulative prepayment for the bank's vintages are shown in " +
+      '<a href="#" id="bsp-pp-link">Portfolio Analysis › Prepayments, liquidations and loss severity</a> and are not repeated here. ' +
+      `SBA cumulative prepayment for every vintage of this population is the "Cumulative PIF (%)" column of the paid-in-full triangle above; the loan-age view is under Loan age analysis.`;
+    document.getElementById("bsp-pp-link").addEventListener("click", (e) => { e.preventDefault(); tab = "analysis"; sub = "prepay"; render(); });
+  }
+  document.querySelectorAll("#bsp-unit button").forEach((b) => b.addEventListener("click", () => { bspUnit = b.dataset.bu; bspPanel(); }));
+  document.getElementById("bsp-card").addEventListener("toggle", (e) => { if (e.target.open) bspPanel(); });
+  bspPanel();
+{% endif %}
   render();
 })();
 </script>
