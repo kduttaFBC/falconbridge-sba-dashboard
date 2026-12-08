@@ -193,6 +193,28 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 | Q-8 | The chart to rename is Lending Activity "Defaulted loans by origination year" (% Cum. Defaulted by origination year)? | R-14 | Yes |
 | Q-9 | Newest-first order on the dashboard only; the generated Excel keeps FalconBridge's oldest-first rows? | R-1, R-2 | Yes |
 
+### 8.6 Consolidated integration and regression (Streams A–D)
+
+**Integration branch** `integration-2026-12-08`, created from `1034234` (Stream A: both presentation releases), merging in order: Stream B `streamb-loan-age` → Stream C `streamc-benchmark-triangles` (carries B's `71c47a7` as cherry-pick `2d7c22c`; identical content) → Stream D `streamd-cre-split`. Expected textual conflicts: `webapp/settings.py` (the identical `ENABLE_PENDING_METHODOLOGY` line), `webapp/templates/dashboard.html`, `webapp/app.py`, `webapp/saved.py`, `webapp/compare.py`. Conflicts are resolved by keeping every stream's additions; no calculation is edited during the merge.
+
+**Indicators and suppression (owner direction 2026-12-08), Streams B and C:**
+- "Includes pre-2005 vintages" (informational): a contributing vintage was disbursed before 2005; cumulative totals complete, early payoff timing approximate.
+- "Payoffs dated 2005 — understated" (warning): some contributing vintage V has V + age < 2005; cumulative prepayment at that age is understated.
+- Minimum contributing vintages: setting, provisionally 5. Ages below it are calculated and retained in the payload but not displayed, with a disclosure on each view.
+
+| Gate | Configuration | Scope | Acceptance |
+|---|---|---|---|
+| I-1 | Flag **off** (production) | Full suite | 0 failed (baseline 557 passed, 5 skipped, plus the new tests) |
+| I-2 | Flag off | Byte comparison vs production `1034234` code: dashboards (UBB full / 10y, Bank of Hope, US Metro, FinWise, Shoreham), Compare (2 and 5 lenders), saved analysis, audit downloads (every section, UBB), Excel workbook (US Metro) | Identical apart from checkout path and timestamps |
+| I-3 | Flag off | Benchmark cache files | Byte-identical (SHA-256) |
+| I-4 | Flag **on** (each stream's defaults; CRE 120 and 180) | Each stream's targeted tests and acceptance scripts on the merged code | All pass; 0 differences vs independent recomputations |
+| I-5 | Flag on | Headless Chrome: all tabs for 6 lender views and Compare (5 lenders) | No JS errors; displayed values equal payload; provisional labels and disclosures present |
+| I-6 | Flag on | Cross-stream consistency: SBA loan-age (C) and bank loan-age (B) use the same `pooled_curves` and settings vocabulary; CRE groups (D) sum to totals | Exact |
+| I-7 | Flag off and on | 15-minute concurrent load test, 2 GB guard (acceptance/audit/render_load_test.py) | Flag off: within +50 MiB of the R-2026-12-07 baseline; flag on: measured and reported (working memory) |
+| I-8 | Flag on | Saved analyses and audit downloads | No provisional key stored or exported |
+
+Independent validation: the integration and gates are run by a reviewer that did not build the streams, from the branch heads, with the stream authors' acceptance scripts plus its own spot recomputations. Production releases continue separately (Stream A); integration never blocks them.
+
 ## 7. Change log
 
 | Date | Change |
@@ -204,3 +226,4 @@ R-1/R-2 evidence: full suite 557 passed, 5 skipped, 0 failed (36 min). 6 lender 
 | 2026-12-08 | Memory acceptance criteria revised (§6.1): working memory, file cache, pressure, OOM, restarts. Owner accepted the R-2026-12-07 memory diagnostics. |
 | 2026-12-08 | Streams B and C dashboard integration started on their branches behind `FBX_ENABLE_PENDING_METHODOLOGY` (off by default; provisional figures not stored in saved analyses or audit downloads). Stream D (bank CRE / Non-CRE, 120 or 180 months) authorized and started. |
 | 2026-12-08 | R-2026-12-07 checklist closed (items 11 and 13). `fe09d16` (Workbook tables newest first) pushed to main for deployment; rollback target `78e5a88`. |
+| 2026-12-08 | Streams B/C: two pre-2005 indicators and minimum contributing vintages (5, setting) directed; consolidated integration and regression plan added (§8.6). |
