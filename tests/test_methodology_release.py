@@ -246,3 +246,22 @@ def test_cre_cache_holds_deltas_and_base_is_untouched(switches):
     for g in ("total", "above", "below"):
         assert live["bank"]["full"][g] is base["bank"]["full"][g]
     assert set(live["bank"]["full"]) == set(base["bank"]["full"]) | {"noncre", "cre"}
+
+
+def test_page_data_drops_only_unread_arrays():
+    """Memory (R-2026-12-08b I-7): the embedded JSON omits the bank Non-CRE / CRE industry rows and the Lending
+    Activity rows when they are the Industries-tab rows; everything else is the payload itself."""
+    from webapp import app as A
+    rows = [{"name": "x"}]
+    p = {"bank": {"full": {"total": {"industry": rows}, "cre": {"industry": rows, "total": 1}}},
+         "provisional_cre": {}, "provisional_naics": {"views": {"industries_tab": {"rows": rows},
+                                                               "lending_activity": {"table_rows": rows, "reconcile": 2}}}}
+    out = A.page_data(p)
+    assert out["bank"]["full"]["total"] is p["bank"]["full"]["total"] and out["bank"]["full"]["cre"] == {"total": 1}
+    assert out["provisional_naics"]["views"]["lending_activity"] == {"reconcile": 2}
+    assert out["provisional_naics"]["views"]["industries_tab"] is p["provisional_naics"]["views"]["industries_tab"]
+    assert p["bank"]["full"]["cre"]["industry"] is rows and "table_rows" in p["provisional_naics"]["views"]["lending_activity"]
+    plain = {"bank": {"full": {"total": {"industry": rows}}}}
+    assert A.page_data(plain) is plain                       # kill switch: the payload itself
+    html = (Path(__file__).resolve().parents[1] / "webapp" / "templates" / "dashboard.html").read_text()
+    assert "NXV.lending_activity.table_rows || NXV.industries_tab.rows" in html

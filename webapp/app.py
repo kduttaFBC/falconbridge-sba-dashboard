@@ -124,6 +124,26 @@ def page(request, template, **ctx):
     return templates.TemplateResponse(request, template, ctx)
 
 
+def page_data(payload):
+    """The dashboard's embedded JSON: the payload without arrays the page script never reads (memory, R-2026-12-08b
+    I-7). Approved sections only, so the kill-switch page is unchanged: the bank Non-CRE / CRE industry rows (the page
+    reads bank.full.total.industry only; the server-side views use them before this point) and the Lending Activity
+    N/A-excluded rows when they are the Industries-tab rows themselves (the page falls back to those)."""
+    if "provisional_cre" not in payload and "provisional_naics" not in payload:
+        return payload
+    out = dict(payload)
+    if "provisional_cre" in payload:
+        out["bank"] = {h: {g: ({k: v for k, v in blk.items() if k != "industry"} if g in ("noncre", "cre") else blk)
+                           for g, blk in grp.items()} for h, grp in payload["bank"].items()}
+    nx = payload.get("provisional_naics")
+    views = (nx or {}).get("views") or {}
+    la, it = views.get("lending_activity"), views.get("industries_tab")
+    if la and it and la.get("table_rows") is it.get("rows"):
+        out["provisional_naics"] = dict(nx, views=dict(views, lending_activity={k: v for k, v in la.items()
+                                                                                if k != "table_rows"}))
+    return out
+
+
 def valid_period(period):
     if period not in GB.periods():
         raise HTTPException(404, "Unknown reporting period.")
@@ -415,7 +435,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
-    return page(request, "dashboard.html", payload=payload, data=json.dumps(payload, default=str),
+    return page(request, "dashboard.html", payload=payload, data=json.dumps(page_data(payload), default=str),
                 view=view if view in VIEWS else "both", tab=tab, threshold_error=terr, saved=None,
                 horizon_error=herr, horizon_kinds=[(k, GB.HZ.LABELS[k]) for k in GB.HZ.KINDS],
                 form=form, query=_criteria_query(period, name, state, cert, loc, t, h))

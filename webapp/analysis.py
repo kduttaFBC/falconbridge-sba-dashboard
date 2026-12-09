@@ -193,7 +193,7 @@ def compute(period, sel, threshold, h=None, provisional=None):
         if months is not None:
             try:
                 p = _apply_cre(base, _lru(_cre_cache, key + (("cre", months),),
-                                          lambda: _extend_cre(base, period, sel, threshold, h, months), CRE_CACHE))
+                                          lambda: _cre_cached(_extend_cre(base, period, sel, threshold, h, months)), CRE_CACHE))
             except Exception as e:                             # noqa: BLE001 - shown on the page, never hidden
                 log.exception("bank CRE / Non-CRE split failed")
                 p = dict(base, cre_error=f"{type(e).__name__}: {e}")
@@ -462,6 +462,13 @@ def _extend_cre(base, period, sel, threshold, horz, months):
         "defaults_basis": "Bank defaults: LoanStatus CHGOFF (as in the bank headline); SBA benchmark: ChargeOffDate "
                           "present (FalconBridge's benchmark definition)."}
     d["insights"] = IN.build(_apply_cre(base, d))
+    return d
+
+
+def _cre_cached(d):
+    """What _cre_cache keeps of an _extend_cre delta (memory, R-2026-12-08b I-7): the FY2000-onward Non-CRE / CRE
+    industry rows are consumed inside _extend_cre (comparison, industry_comparison, insights) and read nowhere after."""
+    d["bank"]["fy2000"] = {g: {k: v for k, v in blk.items() if k != "industry"} for g, blk in d["bank"]["fy2000"].items()}
     return d
 
 

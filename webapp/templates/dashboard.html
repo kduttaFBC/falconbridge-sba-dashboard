@@ -1093,7 +1093,7 @@
     try { return f.apply(this, arguments); } finally { B.full.total.industry = keep; SUF.industry_chart = keepFlag; }
   };
   if (NXV.industries_tab) industries = nxSwap(NXV.industries_tab.rows, NXV.industries_tab.industry_chart, industries);
-  if (NXV.lending_activity) window.FBXActivity = {render: nxSwap(NXV.lending_activity.table_rows, undefined, window.FBXActivity.render)};
+  if (NXV.lending_activity) window.FBXActivity = {render: nxSwap(NXV.lending_activity.table_rows || NXV.industries_tab.rows, undefined, window.FBXActivity.render)};
 {% endif %}
   const TABS = ["executive", "activity", "analysis", "benchmark", "reports"];
   if (!TABS.includes(tab)) tab = "executive";

@@ -322,13 +322,17 @@ def test_approved_bank_groups_sum_to_total(monkeypatch, h):
     sel = GB.resolve(P, *US_METRO)
     p = AN.compute(P, sel, 350000, AN.horizon(P, h) if h else None)
     base = AN.compute(P, sel, 350000, AN.horizon(P, h) if h else None, provisional=False)
+    full_delta = AN._extend_cre(base, P, sel, 350000, AN.horizon(P, h) if h else AN.horizon(P), 120)
+    assert "industry" not in p["bank"]["fy2000"]["cre"] and full_delta["bank"]["fy2000"]["cre"]["industry"]
     for hist in ("full", "fy2000"):
         bk = p["bank"][hist]
         for part in ("total", "date_exceptions"):
             for k in ADDITIVE:
                 assert abs(bk["noncre"][part][k] + bk["cre"][part][k] - bk["total"][part][k]) < 1e-6, (hist, part, k)
         for kind in ("vintage", "industry", "subprogram"):
-            for a_, b_, t_ in zip(bk["noncre"][kind], bk["cre"][kind], bk["total"][kind]):
+            # FY2000-onward Non-CRE / CRE industry rows are not kept in the cache (memory): checked on the delta itself
+            src = (full_delta["bank"][hist] if kind == "industry" and hist == "fy2000" else bk)
+            for a_, b_, t_ in zip(src["noncre"][kind], src["cre"][kind], bk["total"][kind]):
                 for k in ADDITIVE:
                     assert abs(a_[k] + b_[k] - t_[k]) < 1e-6, (hist, kind, k)
         for g in ("total", "above", "below"):                 # confirmed groups unchanged
