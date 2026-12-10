@@ -339,6 +339,33 @@
       <p class="fine" id="bsp-pp-text"></p>
     </section>
     </div></details>
+{% endif %}{% if payload.exact_loan_age and query is defined %}{% set xa = payload.exact_loan_age %}{% set exact = xa.options or {"mode": "matched", "include_na": False} %}{% set xq = query ~ "&la_ind=" ~ exact.mode ~ "&la_na=" ~ ("1" if exact.include_na else "0") %}
+  <style>#xa-card .tag-w { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #xa-card .tag-i { color: var(--accent); border-color: var(--accent); } #xa-card .xa-opts { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 8px 0; } #xa-card .seg a { border-left: 1px solid var(--line); color: var(--ink); padding: 6px 12px; text-decoration: none; font-size: 13px; } #xa-card .seg a:first-child { border-left: 0; } #xa-card .seg a.on { background: var(--accent); color: #fff; } #xa-card #xa-csv { font-size: 13px; } #xa-card h3 { margin: 16px 0 6px; }</style>
+  <details class="card enh" id="xa-card"{% if request.query_params.get("la_ind") or request.query_params.get("la_na") %} open{% endif %}><summary><h2 class="inline-h">Cumulative prepayment, default and charge-off by loan age</h2> <span class="badge">FalconBridge workbook method</span>
+    <span class="muted">lender vs SBA benchmark &middot; exact loan age (days / 365.25)</span></summary>
+    {% if xa.error %}<p class="limit" id="xa-error">This section could not be calculated: {{ xa.error }}</p>{% else %}
+    <div class="xa-opts" id="xa-opts"><span class="muted">SBA benchmark industries:</span>
+      <span class="seg small"><a class="{{ 'on' if exact.mode == 'matched' }}" href="/dashboard?{{ query }}&amp;la_ind=matched&amp;la_na={{ '1' if exact.include_na else '0' }}&amp;tab=benchmark" role="button">Lender's industries</a><a class="{{ 'on' if exact.mode == 'all' }}" href="/dashboard?{{ query }}&amp;la_ind=all&amp;la_na={{ '1' if exact.include_na else '0' }}&amp;tab=benchmark" role="button">All industries</a></span>
+      <span class="muted">N/A and missing NAICS:</span>
+      <span class="seg small"><a class="{{ 'on' if not exact.include_na }}" href="/dashboard?{{ query }}&amp;la_ind={{ exact.mode }}&amp;la_na=0&amp;tab=benchmark" role="button">Excluded</a><a class="{{ 'on' if exact.include_na }}" href="/dashboard?{{ query }}&amp;la_ind={{ exact.mode }}&amp;la_na=1&amp;tab=benchmark" role="button">Included</a></span>
+      <a id="xa-csv" href="/dashboard/exact-loan-age.csv?{{ xq }}">Download all tables (CSV, incl. industries)</a></div>
+    <p class="fine" id="xa-pop"></p>
+    <p class="fine" id="xa-method"></p>
+    <ul class="facts-list caveat" id="xa-warn"></ul>
+    <label class="fine" style="display: flex; gap: 6px; align-items: center; margin: 6px 0;"><input type="checkbox" id="xa-thin" style="width: auto; min-width: 0; margin: 0;"> Show ages with limited vintage coverage in the charts (the tables always show every age, tagged)</label>
+    <div class="grid2">
+      <figure class="chart"><figcaption>Cumulative prepayment % <span>x: loan age in years</span></figcaption><div class="cv"><canvas id="c-xa-pp"></canvas></div></figure>
+      <figure class="chart"><figcaption>Cumulative default % <span>original amount of loans charged off</span></figcaption><div class="cv"><canvas id="c-xa-def"></canvas></div></figure>
+      <figure class="chart"><figcaption>Cumulative gross charge-off % <span>gross charge-off amount</span></figcaption><div class="cv"><canvas id="c-xa-co"></canvas></div></figure>
+      <figure class="chart"><figcaption>Average annual CPR and CDR through loan age <span>1 &minus; (1 &minus; cumulative %)^(1/k)</span></figcaption><div class="cv"><canvas id="c-xa-rate"></canvas></div></figure>
+    </div>
+    <h3>Lender and SBA benchmark by loan age</h3>
+    <div class="tscroll" id="t-xa"></div>
+    <h3>Lender by vintage</h3>
+    <span class="seg small" id="xa-vm"><button type="button" data-m="cum_prepay">Cumulative prepayment</button><button type="button" data-m="cum_default">Cumulative default</button><button type="button" data-m="cum_gross_co">Cumulative gross charge-off</button><button type="button" data-m="cpr">Average CPR</button><button type="button" data-m="cdr">Average CDR</button></span>
+    <p class="fine">Rows: year of first disbursement. Blank: no loan of the vintage has reached that age. Industry tables are in the CSV download.</p>
+    <div class="tscroll" id="t-xa-v"></div>
+    {% endif %}</details>
 {% endif %}
 </div>
 
@@ -1108,7 +1135,66 @@
   document.querySelectorAll(".subnav button").forEach((b) => b.addEventListener("click", () => { sub = b.dataset.sub; analysis(); }));
   document.querySelectorAll("#bgsel button").forEach((b) => b.addEventListener("click", () => { bg = b.dataset.g; benchmark(); }));
   document.querySelectorAll("#hsel button").forEach((b) => b.addEventListener("click", () => { hist = b.dataset.h; benchmark(); }));
-  document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));{% if payload.benchmark_static_pool %}
+  document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));{% if payload.exact_loan_age and not payload.exact_loan_age.error and query is defined %}
+  // ------------------------------------------------------------ Exact loan age (FalconBridge workbook tabs CumPrepay_by_LoanAge /
+  // CumChgOff_by_LoanAge; webapp/loan_age_exact.py). Figures are server-side; this only draws them.
+  const XA = P.exact_loan_age;
+  let xaMeasure = "cum_prepay";
+  function exactAge() {
+    const LT = XA.lender.total.ages, ST = XA.sba.total.ages, T = XA.texts;
+    const K = Math.max(LT.length ? LT[LT.length - 1].age : 0, ST.length ? ST[ST.length - 1].age : 0);
+    const ks = Array.from({length: K}, (_, i) => i + 1);
+    const at = (A, k) => A.find((a) => a.age === k);
+    document.getElementById("xa-pop").innerHTML = `<strong>Lender:</strong> ${esc(XA.population.lender)} <strong>SBA benchmark:</strong> ${esc(XA.population.sba)}` +
+      ` ${int(XA.sba.total.loans)} SBA loans (${money(XA.sba.total.orig)})` +
+      (XA.sba.disclosure.na.loans ? `; ${int(XA.sba.disclosure.na.loans)} N/A or missing NAICS loans left out` : "") +
+      (XA.sba.disclosure.no_approval_date.loans ? `; ${int(XA.sba.disclosure.no_approval_date.loans)} without a readable ApprovalDate left out (horizon)` : "") + ".";
+    document.getElementById("xa-method").textContent = XA.convention;
+    const flagged = (A, f) => A.filter((a) => a[f]).map((a) => a.age);
+    const rng = (v) => v.length ? (v.length > 1 ? `ages ${v[0]}–${v[v.length - 1]}` : `age ${v[0]}`) : "";
+    const notes = [];
+    for (const [who, A] of [["Lender", LT], ["SBA benchmark", ST]]) {
+      const l = flagged(A, "limited"), s = flagged(A, "small"), w = flagged(A, "pif_warn");
+      if (l.length) notes.push(`<span class="tag-s tag-w">Limited vintage coverage</span> ${who}, ${rng(l)}: ${esc(T.limited)}`);
+      if (w.length) notes.push(`<span class="tag-s tag-w">Historical payoff dates</span> ${who}, ${rng(w)}: ${esc(T.pif_warn)}`);
+      if (s.length) notes.push(`<span class="tag-s">Small sample</span> ${who}, ${rng(s)}: ${esc(T.small)}`);
+      if (A.length && A[0].pif_info) notes.push(`<span class="tag-s tag-i">Pre-2005 loans</span> ${who}: ${esc(T.pif_info)}`);
+    }
+    notes.push(esc("Paid in full = a PaidInFullDate is present; charged off = a ChargeOffDate is present (any LoanStatus). Charged-off loans stay in the prepayment denominator. Original amounts; gross charge-offs (no recoveries in the FOIA data). The calendar-year loan-age analysis and Implied CPR on Portfolio Analysis are unchanged."));
+    document.getElementById("xa-warn").innerHTML = notes.map((x) => `<li>${x}</li>`).join("");
+    const opt = {fmt: pct, options: {scales: {x: {grid: {display: false}, title: {display: true, text: "Loan age (years since first disbursement)", color: MUTED}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true}},
+      y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}};
+    const thin = document.getElementById("xa-thin").checked;
+    const ser = (A, key, label, color, dashed) => { const pts = ks.map((k) => { const a = at(A, k); return a && (thin || !a.limited) ? a : null; }); const d = line(label, pts.map((a) => a ? a[key] : null), color, dashed,
+      pts.map((a) => a ? `${int(a.loans)} loans, ${a.vintages} vintage${a.vintages === 1 ? "" : "s"}` + (a.limited ? " · limited vintage coverage" : "") + (key.indexOf("prepay") >= 0 || key === "cpr" ? (a.pif_warn ? " · payoff dates understated" : "") : "") : ""));
+      d.pointBackgroundColor = pts.map((a) => a && (a.limited || a.small) ? "#ffffff" : color); d.pointRadius = pts.map((a) => a && (a.limited || a.small) ? 3 : 2); d.spanGaps = false; return d; };
+    const kshow = ks.filter((k) => [LT, ST].some((A) => { const a = at(A, k); return a && (thin || !a.limited); }));
+    const cut = (d) => Object.assign(d, {data: d.data.slice(0, kshow.length), extra: d.extra.slice(0, kshow.length),
+      pointBackgroundColor: d.pointBackgroundColor.slice(0, kshow.length), pointRadius: d.pointRadius.slice(0, kshow.length)});
+    chart("c-xa-pp", "line", kshow, [ser(LT, "cum_prepay", "Lender", BLUE), ser(ST, "cum_prepay", "SBA benchmark", GREY, true)].map(cut), opt);
+    chart("c-xa-def", "line", kshow, [ser(LT, "cum_default", "Lender", ORANGE), ser(ST, "cum_default", "SBA benchmark", GREY, true)].map(cut), opt);
+    chart("c-xa-co", "line", kshow, [ser(LT, "cum_gross_co", "Lender", ORANGE), ser(ST, "cum_gross_co", "SBA benchmark", GREY, true)].map(cut), opt);
+    chart("c-xa-rate", "line", kshow, [ser(LT, "cpr", "Lender CPR", BLUE), ser(ST, "cpr", "SBA CPR", BLUE, true), ser(LT, "cdr", "Lender CDR", ORANGE), ser(ST, "cdr", "SBA CDR", ORANGE, true)].map(cut), opt);
+    const tags = (a) => !a ? "" : [a.limited ? '<span class="tag-s tag-w">limited coverage</span>' : "", a.pif_warn ? '<span class="tag-s tag-w">payoff dates (prepayment)</span>' : "", a.small ? '<span class="tag-s">small sample</span>' : ""].filter(Boolean).join(" ");
+    const v = (a, key) => a ? pct(a[key]) : "–";
+    document.getElementById("t-xa").innerHTML = table(["Age", "Lender loans ≥ age", "Lender orig. ($)", "Prepay % lender", "Prepay % SBA", "Default % lender", "Default % SBA",
+      "Gross C/O % lender", "Gross C/O % SBA", "CPR lender", "CPR SBA", "CDR lender", "CDR SBA", "SBA loans ≥ age", "Lender indicators", "SBA indicators"],
+      ks.map((k) => { const a = at(LT, k), b = at(ST, k); return {cells: [String(k), a ? int(a.loans) : "–", a ? money(a.orig) : "–", v(a, "cum_prepay"), v(b, "cum_prepay"),
+        v(a, "cum_default"), v(b, "cum_default"), v(a, "cum_gross_co"), v(b, "cum_gross_co"), v(a, "cpr"), v(b, "cpr"), v(a, "cdr"), v(b, "cdr"), b ? int(b.loans) : "–",
+        tags(a) || "–", tags(b) || "–"]}; }), "xa");
+    exactVintages();
+  }
+  function exactVintages() {
+    document.querySelectorAll("#xa-vm button").forEach((b) => b.classList.toggle("on", b.dataset.m === xaMeasure));
+    const V = XA.lender.vintage.slice().reverse(), K = Math.max(0, ...V.map((r) => r.ages.length ? r.ages[r.ages.length - 1].age : 0));
+    const ks = Array.from({length: K}, (_, i) => i + 1);
+    document.getElementById("t-xa-v").innerHTML = table(["Vintage", "Loans", "Orig. Bal. ($)", ...ks.map(String)],
+      V.map((r) => ({cells: [esc(yl(r.year)), int(r.loans), money(r.orig), ...ks.map((k) => { const a = r.ages.find((x) => x.age === k); return a ? pct(a[xaMeasure]) : ""; })]})), "xa-v");
+  }
+  document.querySelectorAll("#xa-vm button").forEach((b) => b.addEventListener("click", () => { xaMeasure = b.dataset.m; exactVintages(); }));
+  document.getElementById("xa-thin").addEventListener("change", exactAge);
+  document.getElementById("xa-card").addEventListener("toggle", (e) => { if (e.target.open) exactAge(); });
+  if (document.getElementById("xa-card").open) exactAge();{% endif %}{% if payload.benchmark_static_pool %}
   // ------------------------------------------------------------ SBA static pool (approved 8 December 2026; Q-4 table pending only; benchmark_analysis.py)
   const BSPD = P.benchmark_static_pool;
   let bspUnit = "pct";

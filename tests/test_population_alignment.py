@@ -32,7 +32,8 @@ SYN = IA.extract(SY.synthetic_saved())
 
 
 def _real(name, state, cert):
-    payload = AN.compute("20260630", GB.resolve("20260630", name, state, cert), GB.GC.BENCHMARK_STANDARD_MIN)
+    payload = AN.compute("20260630", GB.resolve("20260630", name, state, cert), GB.GC.BENCHMARK_STANDARD_MIN,
+                         provisional=False)       # the saved-analysis payload: the only shape intel_adapter receives
     return IA.extract({"id": hashlib.sha256(cert.encode()).hexdigest()[:32], "created": "2026-11-06T00:00:00",
                        "criteria": payload["criteria"], "payload": payload})
 

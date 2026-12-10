@@ -5,6 +5,8 @@ dashboard for an original loan balance threshold -> Excel workbook generated for
 time) -> download; analyses can be saved and reopened. Every figure and workbook comes from the generator's own
 modules. No Microsoft 365 sign-in, external distribution or hosting in this phase.
 """
+import csv
+import io
 import json
 from datetime import date
 import re
@@ -22,7 +24,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
@@ -41,6 +43,7 @@ from . import generator_bridge as GB
 from . import implied_cpr as ICPR
 from . import lending_activity as LA
 from . import loan_age as LAG
+from . import loan_age_exact as EXL
 from . import methodology as M
 from . import naics_exclusion as NX
 from . import presentation as PR
@@ -406,10 +409,14 @@ def with_loan_age(payload):
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, period: str, name: str, state: str, cert: str = "",
               loc: list[str] = Query(default=[]), threshold: str = "", view: str = "both", tab: str = "overview",
-              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = ""):
+              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = "", la_ind: str = "", la_na: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
+    try:                                                   # exact loan-age SBA benchmark options (approved view only)
+        exact = AN.exact_options(la_ind, la_na)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     try:
         sel = GB.resolve(period, name, state, cert or None, loc or None)
     except GB.SelectionError:
@@ -428,7 +435,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
         h, herr = None, str(e)
     if h and h["filter"] and h["kind"] != "custom":
         form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
-    payload = with_loan_age(AN.compute(period, sel, t, h)) if h else AN.criteria_only(period, sel, t, herr)
+    payload = with_loan_age(AN.compute(period, sel, t, h, exact=exact)) if h else AN.criteria_only(period, sel, t, herr)
     if M.approved() and h:          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
     payload = ICPR.display_payload(payload)            # R-17: display copy, after every other display transform
@@ -819,6 +826,70 @@ def dashboard_prepayment_industries(request: Request, period: str, name: str, st
         raise HTTPException(400, str(e))
     res = NX.industry_year_view(res)      # decision 1: the same industries as the page's default year (live only)
     return dict(res, source="Calculated on request from the release")
+
+
+@app.get("/dashboard/exact-loan-age.csv")
+def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state: str, cert: str = "",
+                                 loc: list[str] = Query(default=[]), horizon: str = "", hstart: str = "", hend: str = "",
+                                 hpin: str = "", la_ind: str = "", la_na: str = ""):
+    """Exact loan-age tables (FalconBridge workbook tabs CumPrepay_by_LoanAge / CumChgOff_by_LoanAge) as one CSV: the
+    lender's Total, vintage and industry rows and the SBA benchmark total of the selected options, with the counts and
+    amounts behind every percentage. Approved methodology only; computed on request; no borrower data."""
+    user = current_user(request)
+    valid_period(period)
+    if not M.approved():
+        raise HTTPException(404, "Not available.")
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        raise HTTPException(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        mode, inc = AN.exact_options(la_ind, la_na)
+    except (GB.HZ.HorizonError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    res = AN.exact_tables(period, sel, h, mode, inc)
+    audit(user, "exact_loan_age_csv", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
+          cert=sel["cert"], horizon=h.get("kind"), hstart=h.get("start"), hend=h.get("end"), la_ind=mode, la_na=inc)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["FalconBridge SBA dashboard - exact loan-age tables", EXL.LABEL])
+    w.writerow(["Lender", sel["bank_name"], sel["bank_state"], sel["cert"] or ""])
+    w.writerow(["As-of date", res["as_of"].isoformat(), "Analysis horizon", h.get("description") or h.get("label")])
+    w.writerow(["Method", EXL.CONVENTION])
+    w.writerow(["Lender population", res["population"]["lender"]])
+    w.writerow(["SBA population", res["population"]["sba"]])
+    d = res["sba"]["disclosure"]
+    w.writerow(["SBA loans left out", f"no readable ApprovalDate under the horizon: {d['no_approval_date']['loans']} "
+                f"(${d['no_approval_date']['orig']:,.2f})", f"N/A or missing NAICS: {d['na']['loans']} (${d['na']['orig']:,.2f})"])
+    w.writerow([])
+    cols = ["Population", "Group type", "Group", "Group loans", "Group original amount", "Age (years)",
+            "Loans at least this old", "Original amount (denominator)", "Paid in full within age (original amount)",
+            "Charged off within age (original amount)", "Gross charge-off amount within age",
+            "Cumulative prepayment %", "Cumulative default %", "Cumulative gross charge-off %",
+            "Average annual CPR through age", "Average annual CDR through age", "Contributing vintages",
+            "Limited vintage coverage", "Small sample", "Historical payoff dates: understated", "Includes pre-2005 loans"]
+    w.writerow(cols)
+
+    def rows_of(pop, kind, name, g):
+        for a in g["ages"]:
+            w.writerow([pop, kind, name, g["loans"], f"{g['orig']:.2f}", a["age"], a["loans"], f"{a['orig']:.2f}",
+                        f"{a['prepaid']:.2f}", f"{a['default_orig']:.2f}", f"{a['gross_co']:.2f}",
+                        repr(a["cum_prepay"]), repr(a["cum_default"]), repr(a["cum_gross_co"]),
+                        "" if a["cpr"] is None else repr(a["cpr"]), "" if a["cdr"] is None else repr(a["cdr"]),
+                        a["vintages"], a["limited"], a["small"], a["pif_warn"], a["pif_info"]])
+        if not g["ages"]:
+            w.writerow([pop, kind, name, g["loans"], f"{g['orig']:.2f}"] + [""] * (len(cols) - 5))
+    L = res["lender"]
+    rows_of("Lender", "Total", "Total", L["total"])
+    for v in sorted(L["vintage"], key=lambda x: (x == EXL.DX, str(x))):
+        rows_of("Lender", "Vintage", v, L["vintage"][v])
+    for n in sorted(L["industry"], key=lambda x: (EXL.POP.is_na(x), x)):
+        rows_of("Lender", "Industry", n, L["industry"][n])
+    rows_of("SBA benchmark", "Total", "Total", res["sba"]["total"])
+    fname = re.sub(r"[^A-Za-z0-9]+", "_", f"{sel['bank_name']}_{sel['bank_state']}_{period}_exact_loan_age").strip("_")
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}.csv"'})
 
 
 @app.get("/analyses/{analysis_id}/prepayment/industries")

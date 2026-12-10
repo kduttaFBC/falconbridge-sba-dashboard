@@ -17,6 +17,7 @@ from . import settings
 from . import eligibility as EL
 from . import insights as IN
 from . import lending_activity as LA
+from . import loan_age_exact as EX
 from . import prepayment as PP
 from . import source_notes as SN
 from . import static_pool as SP
@@ -30,6 +31,8 @@ _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), Ordered
 _cre_cache = OrderedDict()
 _bsp_cache = OrderedDict()
 CRE_CACHE, BSP_CACHE = 8, 4
+_exact_cache = OrderedDict()            # exact loan-age sections (lender + SBA selection); live dashboards only
+EXACT_CACHE = 6
 log = logging.getLogger("fbx.analysis")
 _dq_cache = {}
 _status_map = None
@@ -176,7 +179,19 @@ def cre_months(provisional=None):
     return settings.CRE_TERM_MONTHS
 
 
-def compute(period, sel, threshold, h=None, provisional=None):
+def exact_options(industries="", na=""):
+    """(mode, include_na) of the exact loan-age SBA benchmark from the page's query values: industries 'matched'
+    (default: the lender's industries in the analysis horizon) or 'all'; na '1' includes N/A and missing NAICS
+    (default excluded, client decision 1). Anything else raises ValueError (never silently replaced)."""
+    mode = (industries or "matched").strip()
+    if mode not in EX.MODES:
+        raise ValueError(f"Unknown benchmark industries '{mode}': choose matched or all.")
+    if (na or "0") not in ("0", "1"):
+        raise ValueError("The N/A option must be 0 or 1.")
+    return mode, na == "1"
+
+
+def compute(period, sel, threshold, h=None, provisional=None, exact=None):
     """Dashboard payload. h = a resolved analysis horizon (horizon()); None = Full available history (no filter).
     provisional=False, or the kill switch (settings.APPROVED_METHODOLOGY off): the confirmed payload itself (saved
     analyses, audit downloads, loan lists). Otherwise (live dashboards, Compare Lenders) the confirmed payload plus the
@@ -206,7 +221,42 @@ def compute(period, sel, threshold, h=None, provisional=None):
         p[BA.PAYLOAD_KEY] = _lru(_bsp_cache, (period, tuple(labels), bool(h.get("filter")), na, q4,
                                               json.dumps(_bsp_settings_key(), sort_keys=True, default=str)),
                                  lambda: benchmark_static_pool(period, labels, h, na, q4), BSP_CACHE)
+        mode, inc = exact or ("matched", False)
+        p[EXACT_KEY] = _lru(_exact_cache, key + ("exact", mode, inc),
+                            lambda: exact_loan_age(period, sel, base, h, mode, inc), EXACT_CACHE)
         return p
+
+
+EXACT_KEY = "exact_loan_age"
+
+
+def exact_loan_age(period, sel, base, horz, mode="matched", include_na=False):
+    """Exact loan-age section (webapp/loan_age_exact.py; FalconBridge workbook tabs CumPrepay_by_LoanAge /
+    CumChgOff_by_LoanAge): the lender's eligible loans in the analysis horizon, and the SBA benchmark on the same
+    approval window with the chosen industries. Live dashboards only (approved methodology on): never in saved analyses,
+    audit downloads or workbooks. A failure is reported in the section, never hidden."""
+    try:
+        ext, _ = bank_data(period, sel)
+        rows = HZ.select_disclosed(ext["rows"], horz)[0]
+        as_of = date.fromisoformat(base["criteria"]["as_of"])
+        industries = [r["name"] for r in base["bank"]["full"]["total"]["industry"]]
+        return EX.section(rows, as_of, horz, GB.periods()[period], industries, mode, include_na)
+    except Exception as e:                                     # noqa: BLE001 - shown on the page
+        log.exception("exact loan-age section failed")
+        return {"label": EX.LABEL, "error": f"{type(e).__name__}: {e}"}
+
+
+def exact_tables(period, sel, horz, mode="matched", include_na=False):
+    """Every exact loan-age table for the CSV download: lender total, vintages and industries (the workbook's tables)
+    and the SBA total of the selection, computed on request (not cached)."""
+    ext, _ = bank_data(period, sel)
+    rows = HZ.select_disclosed(ext["rows"], horz)[0]
+    as_of = GB.period_date(period)
+    L = EX.lender(rows, as_of, horz, by=("total", "vintage", "industry"))
+    lender_inds = sorted({(r.get("NaicsDescription") or "").strip() or GB.GC.NA_SECTOR for r in rows})
+    inds = [n for n in lender_inds if include_na or not EX.POP.is_na(n)]
+    B = EX.sba(EX.POP.release_table(GB.periods()[period]), horz, inds, mode, include_na)
+    return {"lender": L, "sba": B, "population": EX.describe(horz, mode, include_na, L["na_loans"]), "as_of": as_of}
 
 
 def _bsp_settings_key():
