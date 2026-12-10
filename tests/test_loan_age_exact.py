@@ -190,6 +190,42 @@ def test_csv_download(approved):
     assert kinds == {("Lender", "Total"), ("Lender", "Vintage"), ("Lender", "Industry"), ("SBA benchmark", "Total")}
     assert len({x[2] for x in body if x[1] == "Industry"}) == 370 - 1          # workbook Table 2 rows less Total
     assert not any("BorrName" in c for x in rows for c in x)
+    vint = [x[2] for x in body if x[1] == "Vintage" and x[5] == "1"]
+    years = [int(v) for v in vint if v.isdigit()]
+    assert years == sorted(years, reverse=True) and vint[:len(years)] == [str(y) for y in years]   # newest first, others after
+
+
+def test_industry_order_and_rows():
+    g = {"B": {"loans": 1, "orig": 5.0, "ages": [{"age": 1, "loans": 1, "cum_prepay": 0.5}]},
+         "N/A": {"loans": 9, "orig": 99.0, "ages": []},
+         "A": {"loans": 2, "orig": 5.0, "ages": [{"age": 1, "loans": 2, "cum_prepay": 0.25}, {"age": 2, "loans": 1, "cum_prepay": 1.0}]},
+         "C": {"loans": 3, "orig": 7.0, "ages": []}}
+    assert EX.industry_order(g) == ["C", "A", "B", "N/A"]          # original amount, largest first; name ties; N/A last
+    r = EX.industry_rows(g, "cum_prepay")
+    assert r[1] == {"name": "A", "loans": 2, "orig": 5.0, "n": [2, 1], "v": [0.25, 1.0]}
+    assert EX.industry_rows(g, "loans")[1]["v"] == [2, 1]
+    with pytest.raises(ValueError):
+        EX.industry_rows(g, "orig")
+
+
+@needs_release
+def test_industry_view_reuses_the_csv_calculation(approved):
+    q = dict(Q9, horizon="fy2000")
+    t = client.get("/dashboard", params=dict(q, tab="benchmark")).text
+    assert 'data-g="industry"' in t and "/dashboard/exact-loan-age/industries?" in t
+    res = AN.exact_tables(P9, GB.resolve(P9, *UBB), AN.horizon(P9, "fy2000", None, None))
+    ind = res["lender"]["industry"]
+    for m in EX.MEASURES:
+        r = client.get("/dashboard/exact-loan-age/industries", params=dict(q, m=m))
+        assert r.status_code == 200, r.text[:200]
+        rows = r.json()["rows"]
+        assert len(rows) == 369 and [x["name"] for x in rows] == EX.industry_order(ind)   # workbook Table 2 rows
+        for x in rows:
+            ages = ind[x["name"]]["ages"]
+            assert x["loans"] == ind[x["name"]]["loans"] and x["orig"] == ind[x["name"]]["orig"]
+            assert x["v"] == [a["loans" if m == "loans" else m] for a in ages]
+    assert rows[0]["name"] == "Hotels (except Casino Hotels) and Motels" and rows[-1]["name"] == "N/A"
+    assert client.get("/dashboard/exact-loan-age/industries", params=dict(q, m="orig")).status_code == 400
 
 
 @needs_release
@@ -200,5 +236,6 @@ def test_kill_switch_and_saved_payload(monkeypatch):
     t = client.get("/dashboard", params=dict(Q9, tab="benchmark")).text
     assert 'id="xa-card"' not in t
     assert client.get("/dashboard/exact-loan-age.csv", params=Q9).status_code == 404
+    assert client.get("/dashboard/exact-loan-age/industries", params=Q9).status_code == 404
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     assert AN.EXACT_KEY not in AN.compute(P9, sel, 350000, provisional=False)    # saved / audited payload

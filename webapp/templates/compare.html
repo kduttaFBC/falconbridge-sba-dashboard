@@ -456,9 +456,9 @@
 
   // tables: every selected lender (+ its own benchmark for credit), current year range; missing is never shown as 0
   const MISS = '<span class="miss">no loans</span>', NODATA = '<span class="miss">not in data</span>';
-  function tbl(years, cols) {
+  function tbl(years, cols) {                         // rows: years newest first (client requirement 10 December 2026; display only)
     return '<table class="data"><thead><tr><th>Year</th>' + cols.map((c) => `<th class="num">${c.head}</th>`).join("") + "</tr></thead><tbody>" +
-      years.map((y) => `<tr><td>${esc(yl(y))}${PY && y === PY.year ? ' <span class="miss">partial</span>' : RF && y >= RF ? ' <span class="miss">&lt;5 yrs</span>' : ""}</td>` +
+      years.slice().sort((a, b) => b - a).map((y) => `<tr><td>${esc(yl(y))}${PY && y === PY.year ? ' <span class="miss">partial</span>' : RF && y >= RF ? ' <span class="miss">&lt;5 yrs</span>' : ""}</td>` +
         cols.map((c) => `<td class="num">${c.cell(y)}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
   }
   function tables(vy, ay) {

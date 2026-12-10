@@ -166,7 +166,7 @@ def build_sections(model, pack):
         label = f"Disbursed {hi} or earlier" if i == 0 else f"Disbursed {lo}–{yl(hi)}"
         band_rows.append({"cells": [{"text": label}, s.cell(f"seasoning.{b}.bank_share", "pct", Kind.DERIVED),
                                     s.cell(f"seasoning.{b}.sba_share", "pct", Kind.DERIVED)]})
-    vrows, early = [], []
+    vrows, early = [], []      # built oldest first; tables list years newest first (client requirement 2026-12-10)
     for y in _years(s, "bank.full.total"):
         b, sb = f"bank.full.total.vintage.{y}", f"benchmark.total.vintage.{y}"
         n = s.rec(f"{b}.loans").value
@@ -181,19 +181,19 @@ def build_sections(model, pack):
     tables = []
     if band_rows:
         tables.append({"title": "Share of original gross amount by disbursement year",
-                       "head": ["Disbursement year", "Bank", "SBA benchmark"], "rows": band_rows,
+                       "head": ["Disbursement year", "Bank", "SBA benchmark"], "rows": band_rows[::-1],   # newest first
                        "note": (f"Average age of the bank's estimated outstanding loans: {age.value:.1f} months "
                                 f"({act.value:,} of {full_l.value:,} loans estimated outstanding)."
                                 if age is not None and act is not None and full_l is not None else "")})
     if vrows:
         tables.append({"id": "vintages", "title": "Vintage history (PerformanceSummary vintage rows)",
-                       "head": VINTAGE_HEAD, "rows": vrows,
+                       "head": VINTAGE_HEAD, "rows": vrows[::-1],                # newest first (display only)
                        "note": "Bank: full history. SBA vintages cover SBA loans in this bank's industries "
                                "(FalconBridge's industry-matched method, PRELIMINARY)."
                                + (f" * {py} is a partial year: loans first disbursed through {m['as_of_text']}."
                                   if py else "")})
     age_more = [{"title": "Vintages before 1999 (in the full-history totals; FalconBridge's PerformanceSummary hides "
-                          "these vintage rows)", "head": VINTAGE_HEAD, "rows": early}] if early else []
+                          "these vintage rows)", "head": VINTAGE_HEAD, "rows": early[::-1]}] if early else []
     sections.append({"id": "age", "title": "Portfolio Age and Vintage",
                      "subtitle": "vintage = year of first disbursement · rates are cumulative to the reporting date",
                      "tables": tables, "more": age_more, "status": s.status_line(),
@@ -322,7 +322,7 @@ def build_sections(model, pack):
     stables = []
     if srows:
         stables.append({"title": "Original gross amount and paid in full by vintage", "head":
-                        ["Vintage", "# of Loans", "Orig. Bal.", "% Paid in full"], "rows": srows,
+                        ["Vintage", "# of Loans", "Orig. Bal.", "% Paid in full"], "rows": srows[::-1],   # newest first
                         "note": "% Paid in full: original amount of loans in status P I F / original gross amount."})
     if subrows:
         stables.append({"title": "Subprograms (full history)", "head":

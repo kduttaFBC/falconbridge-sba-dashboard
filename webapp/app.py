@@ -828,6 +828,29 @@ def dashboard_prepayment_industries(request: Request, period: str, name: str, st
     return dict(res, source="Calculated on request from the release")
 
 
+@app.get("/dashboard/exact-loan-age/industries")
+def dashboard_exact_loan_age_industries(request: Request, period: str, name: str, state: str, m: str = "cum_prepay",
+                                        cert: str = "", loc: list[str] = Query(default=[]), horizon: str = "",
+                                        hstart: str = "", hend: str = "", hpin: str = ""):
+    """Exact loan age, lender By industry: one measure on request (the page holds only the vintages). Approved
+    methodology only; no borrower data."""
+    current_user(request)
+    valid_period(period)
+    if not M.approved():
+        raise HTTPException(404, "Not available.")
+    if m not in EXL.MEASURES:
+        raise HTTPException(400, f"Measure must be one of {', '.join(EXL.MEASURES)}.")
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        raise HTTPException(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+    except GB.HZ.HorizonError as e:
+        raise HTTPException(400, f"Analysis horizon not valid: {e}")
+    return {"measure": m, "rows": AN.exact_industries(period, sel, h, m), "source": "Calculated on request from the release"}
+
+
 @app.get("/dashboard/exact-loan-age.csv")
 def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state: str, cert: str = "",
                                  loc: list[str] = Query(default=[]), horizon: str = "", hstart: str = "", hend: str = "",
@@ -882,9 +905,9 @@ def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state
             w.writerow([pop, kind, name, g["loans"], f"{g['orig']:.2f}"] + [""] * (len(cols) - 5))
     L = res["lender"]
     rows_of("Lender", "Total", "Total", L["total"])
-    for v in sorted(L["vintage"], key=lambda x: (x == EXL.DX, str(x))):
+    for v in sorted(L["vintage"], key=lambda x: (x == EXL.DX, -x if isinstance(x, int) else 0)):   # newest first
         rows_of("Lender", "Vintage", v, L["vintage"][v])
-    for n in sorted(L["industry"], key=lambda x: (EXL.POP.is_na(x), x)):
+    for n in EXL.industry_order(L["industry"]):                    # the workbook's order, as on the page
         rows_of("Lender", "Industry", n, L["industry"][n])
     rows_of("SBA benchmark", "Total", "Total", res["sba"]["total"])
     fname = re.sub(r"[^A-Za-z0-9]+", "_", f"{sel['bank_name']}_{sel['bank_state']}_{period}_exact_loan_age").strip("_")

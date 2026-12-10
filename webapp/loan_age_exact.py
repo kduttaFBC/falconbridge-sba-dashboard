@@ -175,6 +175,30 @@ def flags_summary(ages):
            {"pif_info": bool(ages and ages[0]["pif_info"])}
 
 
+MEASURES = ("cum_prepay", "cum_default", "cum_gross_co", "cpr", "cdr", "loans")
+
+
+def industry_order(groups):
+    """The workbook's industry row order (Table 2 and its equivalents): original amount, largest first; N/A and missing
+    NAICS last; name breaks ties."""
+    return sorted(groups, key=lambda n: (POP.is_na(n), -groups[n]["orig"], n))
+
+
+def industry_rows(groups, measure):
+    """Display rows of one measure for {industry: aggregate result} (aggregate(..., by=("industry",))): per industry its
+    loans, original amount and, by age 1, 2, ..., the loans at least that old (n) and the measure (v; "loans" = n).
+    Presentation only: the values are the aggregate's own."""
+    if measure not in MEASURES:
+        raise ValueError(f"measure must be one of {MEASURES}")
+    out = []
+    for name in industry_order(groups):
+        g = groups[name]
+        n = [a["loans"] for a in g["ages"]]
+        out.append({"name": name, "loans": g["loans"], "orig": g["orig"], "n": n,
+                    "v": n if measure == "loans" else [a[measure] for a in g["ages"]]})
+    return out
+
+
 # ---------------------------------------------------------------- sections
 def lender(rows, as_of, horz=None, by=("total", "vintage")):
     """The lender's loans of the analysis (rows already in the horizon)."""

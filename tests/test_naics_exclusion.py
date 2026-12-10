@@ -381,6 +381,7 @@ def test_scope_and_benchmark_settings(payloads):
 @needs_release
 def test_approved_dashboard_saved_and_audit(old_views, monkeypatch):
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
+    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", False)   # approved sections only (Q-4 hidden), whatever the environment
     A, client = _client()
     new = _views(client, A)
     for k in new:                                     # audit downloads, loan drill-downs and Compare Lenders unchanged

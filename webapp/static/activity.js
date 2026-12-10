@@ -196,7 +196,8 @@
     bindDrill(el);
   }
   function heatmap() {
-    const IY = P.activity.industry_year, years = IY.years.filter((y) => P.activity.annual.some((m) => m.period === y && m.loans));
+    const IY = P.activity.industry_year, years = IY.years.filter((y) => P.activity.annual.some((m) => m.period === y && m.loans))
+      .slice().sort((a, b) => b - a);                      // client requirement 2026-12-10: year columns newest first (display only)
     const top = IY.industries.slice(0, 12), key = state.heat;
     const max = Math.max(1, ...top.flatMap((r) => years.map((y) => (r.cells[String(y)] || {})[key] || 0)));
     const fmt = key === "loans" ? int : money;

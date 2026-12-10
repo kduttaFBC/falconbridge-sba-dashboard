@@ -361,10 +361,12 @@
     </div>
     <h3>Lender and SBA benchmark by loan age</h3>
     <div class="tscroll" id="t-xa"></div>
-    <h3>Lender by vintage</h3>
-    <span class="seg small" id="xa-vm"><button type="button" data-m="cum_prepay">Cumulative prepayment</button><button type="button" data-m="cum_default">Cumulative default</button><button type="button" data-m="cum_gross_co">Cumulative gross charge-off</button><button type="button" data-m="cpr">Average CPR</button><button type="button" data-m="cdr">Average CDR</button></span>
-    <p class="fine">Rows: year of first disbursement. Blank: no loan of the vintage has reached that age. Industry tables are in the CSV download.</p>
-    <div class="tscroll" id="t-xa-v"></div>
+    <h3>Lender by vintage and by industry</h3>
+    <div class="xa-opts"><span class="seg small" id="xa-vg"><button type="button" data-g="vintage">By vintage</button><button type="button" data-g="industry">By industry</button></span>
+      <span class="seg small" id="xa-vm"><button type="button" data-m="cum_prepay">Cumulative prepayment</button><button type="button" data-m="cum_default">Cumulative default</button><button type="button" data-m="cum_gross_co">Cumulative gross charge-off</button><button type="button" data-m="cpr">Average CPR</button><button type="button" data-m="cdr">Average CDR</button><button type="button" data-m="loans">Loans &ge; age</button></span>
+      <input type="search" id="xa-ifind" placeholder="Filter industries" aria-label="Filter industries" style="width: 220px;" hidden></div>
+    <p class="fine" id="xa-vnote"></p>
+    <div class="tscroll" id="t-xa-v" data-src="/dashboard/exact-loan-age/industries?{{ xq }}&amp;"></div>
     {% endif %}</details>
 {% endif %}
 </div>
@@ -525,6 +527,11 @@
   const line = (label, data, color, dashed, extra) => ({label, data, borderColor: color, backgroundColor: color, borderWidth: 2,
     pointRadius: 2, pointHoverRadius: 5, borderDash: dashed ? [6, 4] : [], tension: 0, extra});
   const num = (v) => isNum(v) ? v : null;
+  // Client requirement (10 December 2026): every table lists years newest first; rows without a year (Total, Date
+  // exceptions, Pooled) keep their order after them. Display order only: calculations and payloads stay chronological.
+  const yearOf = (v) => { const m = String(v == null ? "" : v).match(/^(?:FY\s?)?((?:19|20)\d\d)/); return m ? +m[1] : null; };
+  const newestFirst = (rows, key) => rows.filter((r) => yearOf(key(r)) !== null).sort((a, b) => yearOf(key(b)) - yearOf(key(a)))
+    .concat(rows.filter((r) => yearOf(key(r)) === null));
   function table(head, rows, cls) {
     return `<table class="data ${cls || ""}"><thead><tr>${head.map((h, i) => `<th class="${i ? "num" : ""}">${h}</th>`).join("")}</tr></thead><tbody>` +
       rows.map((r) => `<tr class="${r.cls || ""}">${r.cells.map((x, i) => `<td class="${i ? "num" : ""}">${x}</td>`).join("")}</tr>`).join("") + "</tbody></table>";
@@ -601,7 +608,7 @@
       `SBA benchmark ${pct(e.sba_share)}. Cumulative default rates depend on how long loans have been outstanding and on conditions in each vintage, ` +
       `so portfolios of different ages are not directly comparable. FalconBridge's benchmark figures above are unchanged; compare vintage by vintage below.` + pyNote();
     document.getElementById("t-age").innerHTML = table(["Disbursement year", "Bank", "SBA benchmark"],
-      Z.bands.map((b) => ({cells: [esc(b.label), `${minibar(b.bank_share)} ${pct(b.bank_share)} <span class="muted">(${loansTxt(b.bank_loans)})</span>`,
+      Z.bands.slice().reverse().map((b) => ({cells: [esc(b.label), `${minibar(b.bank_share)} ${pct(b.bank_share)} <span class="muted">(${loansTxt(b.bank_loans)})</span>`,
         `${minibar(b.sba_share)} ${pct(b.sba_share)} <span class="muted">(${loansTxt(b.sba_loans)})</span>`]}))
       .concat(Z.bank_pre_benchmark_loans ? [{cells: [`Disbursed before ${Z.first_benchmark_vintage}`, `${pct(Z.bank_pre_benchmark_share)} <span class="muted">(${loansTxt(Z.bank_pre_benchmark_loans)})</span>`, "not covered"]}] : []), "agetab");
     document.getElementById("comparability").innerHTML = [
@@ -628,7 +635,7 @@
         yrs.map((y) => sbaY[y] ? int(sbaY[y].loans) + " SBA loans" : ""))], {fmt: pct});
     }
     document.getElementById("t-age-v").innerHTML = table(["Vintage", "Bank # of Loans", "Bank Orig. Bal.", "Bank % Cum. Defaulted", "SBA # of Loans", "SBA % Cum. Defaulted"],
-      V.map((v) => ({cells: [yl(v.year) + (v.small_sample ? ' <span class="tag-s">small sample</span>' : ""), int(v.bank_loans), money(v.bank_orig), pct(v.bank_cum_def), int(v.sba_loans), pct(v.sba_cum_def)]})));
+      newestFirst(V, (v) => v.year).map((v) => ({cells: [yl(v.year) + (v.small_sample ? ' <span class="tag-s">small sample</span>' : ""), int(v.bank_loans), money(v.bank_orig), pct(v.bank_cum_def), int(v.sba_loans), pct(v.sba_cum_def)]})));
   }
   const minibar = (v) => isNum(v) ? `<span class="minibar"><span style="width:${Math.max(0, Math.min(100, v * 100)).toFixed(1)}%"></span></span>` : "";
 
@@ -654,7 +661,7 @@
     }
     const COV = HZF && P.horizon_disclosure && P.horizon_disclosure.coverage ? Object.fromEntries(P.horizon_disclosure.coverage.vintages.map((v) => [String(v.vintage), v])) : null;
     const cov = (y) => { const v = COV && COV[String(y)]; return !v ? "–" : `${pct(v.coverage)}${v.partial ? '<br><span class="badge-partial">partial: approval boundary</span>' : ""}`; };
-    const rows = shown.map((r) => { const s = sv[r.year] || {};
+    const rows = newestFirst(shown, (r) => r.year).map((r) => { const s = sv[r.year] || {};
       return {cells: [yl(r.year), int(r.loans), money(r.orig), int(r.active), int(r.chgoff), pct(r.cum_def), pct(r.cum_loss),
         s.loans ? int(s.loans) : "–", s.loans ? pct(s.cum_def) : "–", s.loans ? pct(s.cum_loss) : "–"].concat(COV ? [cov(r.year)] : [])}; });
     const DXb = B.full.total.date_exceptions, DXs = BM.total.date_exceptions;
@@ -842,10 +849,10 @@
     document.querySelectorAll("#sp-unit button").forEach((b) => b.classList.toggle("on", b.dataset.u === spUnit));
     const first = V[0].year, yrs = SP.years.filter((y) => y >= first), off = SP.years.indexOf(first), gap = SP.total_formula_missing || {};
     const cell = (x) => x === null ? "" : x ? (spUnit === "pct" ? pct(x) : x.toFixed(3)) : '<span class="muted" title="0">–</span>';
-    const head = (cum, extra) => ["Vintage", "# of Loans", "Orig ($mm)"].concat(extra).concat([cum]).concat(yrs.map((y) => String(yl(y))));
+    const head = (cum, extra) => ["Vintage", "# of Loans", "Orig ($mm)"].concat(extra).concat([cum]).concat(yrs.map((y) => String(yl(y))).reverse());   // year columns newest first
     const rowOf = (v, vals, cum, extra, pifRow) => ({cells: [esc(yl(v.year)) + (v.loans < 10 ? ' <span class="tag-s">small sample</span>' : "") +
         (pifRow && early(v) ? ` <span class="tag-s">timing before ${SP.pif_dates_from} not reliable</span>` : ""), int(v.loans), v.orig_mm.toFixed(3)]
-      .concat(extra).concat([pct(cum)]).concat(vals.slice(off).map(cell))});
+      .concat(extra).concat([pct(cum)]).concat(vals.slice(off).map(cell).reverse())});
     const VD = [...V].sort((a, b) => b.year - a.year);  // display order only: most recent vintage first
     document.getElementById("t-sp-pif").innerHTML = table(head("Cumulative PIF (%)", []),
       VD.map((v) => rowOf(v, spUnit === "pct" ? v.pif_pct : v.pif_mm, v.pif_cum, [], true)), "sp");
@@ -1184,14 +1191,43 @@
         tags(a) || "–", tags(b) || "–"]}; }), "xa");
     exactVintages();
   }
+  let xaGroup = "vintage";
+  const XI = {};                                        // By industry rows, one fetch per measure (computed on request)
+  const xaCell = (m, v) => m === "loans" ? (isNum(v) ? int(v) : "") : (isNum(v) ? pct(v) : "");
   function exactVintages() {
     document.querySelectorAll("#xa-vm button").forEach((b) => b.classList.toggle("on", b.dataset.m === xaMeasure));
-    const V = XA.lender.vintage.slice().reverse(), K = Math.max(0, ...V.map((r) => r.ages.length ? r.ages[r.ages.length - 1].age : 0));
-    const ks = Array.from({length: K}, (_, i) => i + 1);
-    document.getElementById("t-xa-v").innerHTML = table(["Vintage", "Loans", "Orig. Bal. ($)", ...ks.map(String)],
-      V.map((r) => ({cells: [esc(yl(r.year)), int(r.loans), money(r.orig), ...ks.map((k) => { const a = r.ages.find((x) => x.age === k); return a ? pct(a[xaMeasure]) : ""; })]})), "xa-v");
+    document.querySelectorAll("#xa-vg button").forEach((b) => b.classList.toggle("on", b.dataset.g === xaGroup));
+    const find = document.getElementById("xa-ifind"), note = document.getElementById("xa-vnote"), box = document.getElementById("t-xa-v");
+    find.hidden = xaGroup !== "industry";
+    const small = (n) => n < XA.min_loans ? "muted" : "";
+    if (xaGroup === "vintage") {
+      note.textContent = `Rows: year of first disbursement, most recent first. Columns: loan age in years. Blank: no loan of the vintage has reached that age. Muted: fewer than ${XA.min_loans} loans at that age.`;
+      const V = newestFirst(XA.lender.vintage, (r) => r.year), K = Math.max(0, ...V.map((r) => r.ages.length ? r.ages[r.ages.length - 1].age : 0));
+      const ks = Array.from({length: K}, (_, i) => i + 1);
+      box.innerHTML = table(["Vintage", "Loans", "Orig. Bal. ($)", ...ks.map(String)],
+        V.map((r) => ({cells: [esc(yl(r.year)), int(r.loans), money(r.orig), ...ks.map((k) => { const a = r.ages.find((x) => x.age === k);
+          return a ? `<span class="${small(a.loans)}">${xaCell(xaMeasure, xaMeasure === "loans" ? a.loans : a[xaMeasure])}</span>` : ""; })]})), "xa-v");
+      return;
+    }
+    note.textContent = `Rows: industry (NaicsDescription), largest original amount first, N/A last, as in the workbook. Columns: loan age in years. Blank: no loan of the industry has reached that age. Muted: fewer than ${XA.min_loans} loans at that age.`;
+    const R = XI[xaMeasure];
+    if (!R) {
+      box.innerHTML = '<p class="muted">Loading industries…</p>';
+      fetch(box.dataset.src + "m=" + xaMeasure, {headers: {Accept: "application/json"}}).then(async (resp) => {
+        const res = await resp.json().catch(() => null);
+        if (!resp.ok || !res) throw new Error((res && res.detail) || `the server answered ${resp.status}`);
+        XI[res.measure] = res.rows; exactVintages();
+      }).catch((e) => { box.innerHTML = `<p class="limit">Industries could not be shown: ${esc(e.message)}</p>`; });
+      return;
+    }
+    const q = find.value.trim().toLowerCase(), rows = q ? R.filter((r) => r.name.toLowerCase().includes(q)) : R;
+    const K = Math.max(0, ...R.map((r) => r.v.length)), ks = Array.from({length: K}, (_, i) => i + 1);
+    box.innerHTML = `<p class="fine">${int(rows.length)} of ${int(R.length)} industries</p>` + table(["Industry", "Loans", "Orig. Bal. ($)", ...ks.map(String)],
+      rows.map((r) => ({cells: [esc(r.name), int(r.loans), money(r.orig), ...ks.map((k) => k <= r.v.length ? `<span class="${small(r.n[k - 1])}">${xaCell(xaMeasure, r.v[k - 1])}</span>` : "")]})), "xa-v");
   }
   document.querySelectorAll("#xa-vm button").forEach((b) => b.addEventListener("click", () => { xaMeasure = b.dataset.m; exactVintages(); }));
+  document.querySelectorAll("#xa-vg button").forEach((b) => b.addEventListener("click", () => { xaGroup = b.dataset.g; exactVintages(); }));
+  document.getElementById("xa-ifind").addEventListener("input", exactVintages);
   document.getElementById("xa-thin").addEventListener("change", exactAge);
   document.getElementById("xa-card").addEventListener("toggle", (e) => { if (e.target.open) exactAge(); });
   if (document.getElementById("xa-card").open) exactAge();{% endif %}{% if payload.benchmark_static_pool %}
@@ -1217,12 +1253,12 @@
     const V = Q.triangle, first = Math.min(...V.map((v) => v.year)), yrs = Q.years.filter((y) => y >= first), off = Q.years.indexOf(first);
     document.querySelectorAll("#bsp-unit button").forEach((b) => b.classList.toggle("on", b.dataset.bu === bspUnit));
     const cell = (x) => x === null ? "" : x ? (bspUnit === "pct" ? pct(x) : x.toFixed(3)) : '<span class="muted" title="0">–</span>';
-    const head = (cum, extra) => ["Vintage", "# of Loans", "Orig ($mm)"].concat(extra).concat([cum]).concat(yrs.map((y) => String(yl(y))));
+    const head = (cum, extra) => ["Vintage", "# of Loans", "Orig ($mm)"].concat(extra).concat([cum]).concat(yrs.map((y) => String(yl(y))).reverse());   // year columns newest first
     const rowOf = (v, mm, cum, extra, pifRow) => {
       const vals = mm.map((x, i) => !pifRow && Q.years[i] < v.year ? null : bspUnit === "pct" ? x / v.orig_mm : x);
       return {cells: [esc(yl(v.year)) + (v.orig_n < 10 ? ' <span class="tag-s">small sample</span>' : "") +
         (pifRow && v.pif_timing_unreliable ? ` <span class="tag-s">timing before ${F} not reliable</span>` : ""), int(v.orig_n), v.orig_mm.toFixed(3)]
-        .concat(extra).concat([pct(cum)]).concat(vals.slice(off).map(cell))};
+        .concat(extra).concat([pct(cum)]).concat(vals.slice(off).map(cell).reverse())};
     };
     document.getElementById("t-bsp-pif").innerHTML = table(head("Cumulative PIF (%)", []), V.map((v) => rowOf(v, v.pif_mm, v.pif_cum, [], true)), "sp");
     document.getElementById("t-bsp-co").innerHTML = table(head("Cumulative Charge-off (%)", ["Charge-offs ($mm)"]), V.map((v) => rowOf(v, v.co_mm, v.co_cum, [v.co_total_mm.toFixed(3)], false)), "sp");

@@ -259,6 +259,15 @@ def exact_tables(period, sel, horz, mode="matched", include_na=False):
     return {"lender": L, "sba": B, "population": EX.describe(horz, mode, include_na, L["na_loans"]), "as_of": as_of}
 
 
+def exact_industries(period, sel, horz, measure):
+    """The lender's exact loan-age industry rows of one measure for the card's By industry view: the same lender
+    calculation as the CSV download (workbook Tables 2, 4, 6, 8), on request, not cached."""
+    ext, _ = bank_data(period, sel)
+    rows = HZ.select_disclosed(ext["rows"], horz)[0]
+    L = EX.lender(rows, GB.period_date(period), horz, by=("industry",))
+    return EX.industry_rows(L["industry"], measure)
+
+
 def _bsp_settings_key():
     try:
         return BA.effective_settings()
