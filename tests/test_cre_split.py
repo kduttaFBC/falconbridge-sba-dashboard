@@ -19,6 +19,7 @@ import io
 from pathlib import Path
 
 import pytest
+import newest_first                    # noqa: E402 - tests/newest_first.py (approved year order)
 
 from webapp import analysis as AN
 from webapp import generator_bridge as GB
@@ -107,6 +108,7 @@ def old_tree(tmp_path_factory):
     for link in ("source_data", "reference", "protected_config", "output"):
         if (ROOT / link).exists():
             (d / link).symlink_to((ROOT / link).resolve() if link != "output" else ROOT / link)
+    newest_first.apply_tree(d)          # + the approved newest-first year presentation only (tests/newest_first.py)
     return d
 
 

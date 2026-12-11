@@ -31,7 +31,10 @@ def main(argv):
     q = dict(period=period, name=name, state=state, cert=cert, threshold="350,000", horizon=kind)
     t = c.get("/dashboard", params=dict(q, tab="benchmark")).text
     m = re.search(r'<script id="payload" type="application/json">(.*?)</script>', t, re.S)
-    x = json.loads(m.group(1).replace("<\\/", "</"))[AN.EXACT_KEY]
+    assert json.loads(m.group(1).replace("<\\/", "</"))[AN.EXACT_KEY]["deferred"]   # the page carries no figures
+    r = c.get("/dashboard/exact-loan-age/section", params=q)           # what the card fetches when opened
+    assert r.status_code == 200, r.text[:300]
+    x = r.json()
     total = x["lender"]["total"]
     vint = {str(v["year"]): v for v in x["lender"]["vintage"]}
     ind = {}

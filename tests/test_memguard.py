@@ -139,7 +139,8 @@ def test_simultaneous_submissions_cannot_bypass_the_guard(guard_on, monkeypatch,
         t.start()
     for t in ts:
         t.join()
-    m.wait_idle(timeout=300)
+    assert m.wait_idle(timeout=300), "timeout: the generation queue was not idle after 300 s (job states: " + \
+        ", ".join(f"{s['status']} {s.get('seconds')}" for s in (m.load(i) for i in ids)) + ")"
     states = [m.load(i) for i in ids]
     assert peak[0] == 1 and m.max_running_seen == 1                       # never two generations at once
     assert sum(s["status"] == "succeeded" for s in states) == 1           # the first fits at 300 MiB ...

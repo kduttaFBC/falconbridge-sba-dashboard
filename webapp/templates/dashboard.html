@@ -341,9 +341,11 @@
     </div></details>
 {% endif %}{% if payload.exact_loan_age and query is defined %}{% set xa = payload.exact_loan_age %}{% set exact = xa.options or {"mode": "matched", "include_na": False} %}{% set xq = query ~ "&la_ind=" ~ exact.mode ~ "&la_na=" ~ ("1" if exact.include_na else "0") %}
   <style>#xa-card .tag-w { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #xa-card .tag-i { color: var(--accent); border-color: var(--accent); } #xa-card .xa-opts { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 8px 0; } #xa-card .seg a { border-left: 1px solid var(--line); color: var(--ink); padding: 6px 12px; text-decoration: none; font-size: 13px; } #xa-card .seg a:first-child { border-left: 0; } #xa-card .seg a.on { background: var(--accent); color: #fff; } #xa-card #xa-csv { font-size: 13px; } #xa-card h3 { margin: 16px 0 6px; }</style>
-  <details class="card enh" id="xa-card"{% if request.query_params.get("la_ind") or request.query_params.get("la_na") %} open{% endif %}><summary><h2 class="inline-h">Cumulative prepayment, default and charge-off by loan age</h2> <span class="badge">FalconBridge workbook method</span>
+  <details class="card enh" id="xa-card" data-src="/dashboard/exact-loan-age/section?{{ xq }}"{% if request.query_params.get("la_ind") or request.query_params.get("la_na") %} open{% endif %}><summary><h2 class="inline-h">Cumulative prepayment, default and charge-off by loan age</h2> <span class="badge">FalconBridge workbook method</span>
     <span class="muted">lender vs SBA benchmark &middot; exact loan age (days / 365.25)</span></summary>
     {% if xa.error %}<p class="limit" id="xa-error">This section could not be calculated: {{ xa.error }}</p>{% else %}
+    <p class="muted" id="xa-loading">Calculated when this section is opened.</p>
+    <div id="xa-body" hidden>
     <div class="xa-opts" id="xa-opts"><span class="muted">SBA benchmark industries:</span>
       <span class="seg small"><a class="{{ 'on' if exact.mode == 'matched' }}" href="/dashboard?{{ query }}&amp;la_ind=matched&amp;la_na={{ '1' if exact.include_na else '0' }}&amp;tab=benchmark" role="button">Lender's industries</a><a class="{{ 'on' if exact.mode == 'all' }}" href="/dashboard?{{ query }}&amp;la_ind=all&amp;la_na={{ '1' if exact.include_na else '0' }}&amp;tab=benchmark" role="button">All industries</a></span>
       <span class="muted">N/A and missing NAICS:</span>
@@ -367,7 +369,7 @@
       <input type="search" id="xa-ifind" placeholder="Filter industries" aria-label="Filter industries" style="width: 220px;" hidden></div>
     <p class="fine" id="xa-vnote"></p>
     <div class="tscroll" id="t-xa-v" data-src="/dashboard/exact-loan-age/industries?{{ xq }}&amp;"></div>
-    {% endif %}</details>
+    </div>{% endif %}</details>
 {% endif %}
 </div>
 
@@ -1144,10 +1146,27 @@
   document.querySelectorAll("#hsel button").forEach((b) => b.addEventListener("click", () => { hist = b.dataset.h; benchmark(); }));
   document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));{% if payload.exact_loan_age and not payload.exact_loan_age.error and query is defined %}
   // ------------------------------------------------------------ Exact loan age (FalconBridge workbook tabs CumPrepay_by_LoanAge /
-  // CumChgOff_by_LoanAge; webapp/loan_age_exact.py). Figures are server-side; this only draws them.
-  const XA = P.exact_loan_age;
+  // CumChgOff_by_LoanAge; webapp/loan_age_exact.py). Figures are server-side; this only draws them. The section is
+  // fetched when the card is first opened (never with the page: memory, MASTER_EXECUTION_PLAN §9.11).
+  let XA = null, xaPending = false;
   let xaMeasure = "cum_prepay";
+  function exactLoad() {
+    if (XA) { exactAge(); return; }
+    if (xaPending) return;
+    xaPending = true;
+    const card = document.getElementById("xa-card"), msg = document.getElementById("xa-loading");
+    msg.className = "muted"; msg.textContent = "Calculating the exact loan-age section…";
+    fetch(card.dataset.src, {headers: {Accept: "application/json"}}).then(async (resp) => {
+      const res = await resp.json().catch(() => null);
+      if (!resp.ok || !res) throw new Error((res && res.detail) || `the server answered ${resp.status}`);
+      if (res.error) throw new Error(res.error);
+      XA = res; msg.hidden = true; document.getElementById("xa-body").hidden = false;
+      if (card.open) exactAge();
+    }).catch((e) => { msg.className = "limit"; msg.textContent = `This section could not be calculated: ${e.message}`; })
+      .finally(() => { xaPending = false; });
+  }
   function exactAge() {
+    if (!XA) return;
     const LT = XA.lender.total.ages, ST = XA.sba.total.ages, T = XA.texts;
     const K = Math.max(LT.length ? LT[LT.length - 1].age : 0, ST.length ? ST[ST.length - 1].age : 0);
     const ks = Array.from({length: K}, (_, i) => i + 1);
@@ -1195,6 +1214,7 @@
   const XI = {};                                        // By industry rows, one fetch per measure (computed on request)
   const xaCell = (m, v) => m === "loans" ? (isNum(v) ? int(v) : "") : (isNum(v) ? pct(v) : "");
   function exactVintages() {
+    if (!XA) return;
     document.querySelectorAll("#xa-vm button").forEach((b) => b.classList.toggle("on", b.dataset.m === xaMeasure));
     document.querySelectorAll("#xa-vg button").forEach((b) => b.classList.toggle("on", b.dataset.g === xaGroup));
     const find = document.getElementById("xa-ifind"), note = document.getElementById("xa-vnote"), box = document.getElementById("t-xa-v");
@@ -1229,8 +1249,8 @@
   document.querySelectorAll("#xa-vg button").forEach((b) => b.addEventListener("click", () => { xaGroup = b.dataset.g; exactVintages(); }));
   document.getElementById("xa-ifind").addEventListener("input", exactVintages);
   document.getElementById("xa-thin").addEventListener("change", exactAge);
-  document.getElementById("xa-card").addEventListener("toggle", (e) => { if (e.target.open) exactAge(); });
-  if (document.getElementById("xa-card").open) exactAge();{% endif %}{% if payload.benchmark_static_pool %}
+  document.getElementById("xa-card").addEventListener("toggle", (e) => { if (e.target.open) exactLoad(); });
+  if (document.getElementById("xa-card").open) exactLoad();{% endif %}{% if payload.benchmark_static_pool %}
   // ------------------------------------------------------------ SBA static pool (approved 8 December 2026; Q-4 table pending only; benchmark_analysis.py)
   const BSPD = P.benchmark_static_pool;
   let bspUnit = "pct";

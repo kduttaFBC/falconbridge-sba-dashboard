@@ -367,8 +367,11 @@ def test_pre_1999_vintages_are_kept_but_collapsed_as_in_the_dashboard(saved):
     secs = ES.build_sections(PR.build(a), PR.pack_for(a))
     age = secs[1]
     main = [t for t in age["tables"] if t.get("id") == "vintages"][0]
-    assert main["rows"][0]["cells"][0]["text"] == "1999"
-    assert age["more"] and age["more"][0]["rows"][0]["cells"][0]["text"] == "1992"
+    yrs = lambda t: [int(r["cells"][0]["text"].rstrip("*")) for r in t["rows"]]
+    main_y, more_y = yrs(main), yrs(age["more"][0]) if age["more"] else []
+    assert main_y[-1] == 1999 and min(main_y) == 1999                  # 1999 onward in the main table ...
+    assert more_y and more_y[-1] == 1992 and max(more_y) < 1999        # ... earlier vintages kept, collapsed
+    assert main_y == sorted(main_y, reverse=True) and more_y == sorted(more_y, reverse=True)   # newest first (2026-12-10)
 
 
 def test_every_table_figure_is_an_evidence_record(saved):

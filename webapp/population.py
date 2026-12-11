@@ -27,6 +27,7 @@ benchmark population cache: JSON header line + raw array bytes, atomic rename, s
 """
 import json
 import math
+import mmap
 import os
 import sys
 import threading
@@ -226,6 +227,9 @@ def _store(folder, t, sig):
 
 
 def _load(folder, sig):
+    """The release table from its disk cache, memory-mapped read-only: each array is a typed memoryview over the
+    file's pages (file-backed page cache the kernel can reclaim, not process heap), read exactly as before by index.
+    None when the file is missing, stale or truncated (the caller then rebuilds it)."""
     try:
         with open(_cache_path(folder), "rb") as f:
             meta = json.loads(f.readline())
@@ -233,16 +237,17 @@ def _load(folder, sig):
                     or meta.get("byteorder") != sys.byteorder
                     or [[n, tc, array(tc).itemsize] for n, tc in ARRAYS] != meta.get("arrays")):
                 return None
-            t = LoanTable(date.fromisoformat(meta["as_of"]), meta["industries"])
-            for n, tc in ARRAYS:
-                a = array(tc)
-                try:
-                    a.fromfile(f, meta["n"])                   # straight into the array: no intermediate copy
-                except EOFError:
-                    return None
-                setattr(t, n, a)
-            if f.read(1):
+            off, n = f.tell(), meta["n"]
+            end = off + sum(array(tc).itemsize for _, tc in ARRAYS) * n
+            if os.fstat(f.fileno()).st_size != end:
                 return None
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)      # the mapping outlives the file handle
+        t = LoanTable(date.fromisoformat(meta["as_of"]), meta["industries"])
+        view = memoryview(mm)
+        for name, tc in ARRAYS:
+            size = array(tc).itemsize * n
+            setattr(t, name, view[off:off + size].cast(tc))
+            off += size
         return t
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -282,6 +287,7 @@ def release_table(folder, progress=print):
             progress("Building the release loan table from the historical files (first use per release)...")
             t = build_release_table(folder, progress)
             _store(folder, t, sig)
+            t = _load(folder, sig) or t                       # serve the mapped copy; the built arrays are freed
         _RELEASE.clear()                                    # one release resident at a time (bounded web memory)
         _RELEASE[key] = t
         return t

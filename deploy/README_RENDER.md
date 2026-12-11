@@ -105,5 +105,15 @@ the form `srv-xxxx@ssh.oregon.render.com`.
 - **Deploys** cause a few seconds of downtime (a disk prevents zero-downtime deploys).
 - **Saved analyses and generated workbooks** belong to the preview user who created them; other users can't list or
   download them. Organization permissions for prospective banks are deferred.
+- **Memory configuration (release 2026-12-10).** `deploy/start_render.sh` exports `MALLOC_ARENA_MAX=2` before Python
+  starts (no Render setting needed; do not override it in the Render environment). The web process keeps one lender's
+  extracted records at a time; a request for another lender waits for the requests using the previous one, and after
+  120 seconds gets a retryable 503 ("busy ... memory protection", Retry-After 30) instead of loading a second lender.
+  Check after a deploy: Render Shell, `tr '\0' '\n' < /proc/$(pgrep -f 'python -m webapp' | head -1)/environ | grep MALLOC`
+  prints `MALLOC_ARENA_MAX=2`.
+- **Rollback.** Render -> the service -> Events -> the previous deploy (90302b5) -> Rollback, or redeploy commit
+  90302b5 (production before this release). The release adds no data migration: saved analyses and workbooks are
+  unchanged, and the memory-mapped loan table cache file (`loan_table_*.bin` in the cache folder) is ignored by 90302b5.
+  The allocator setting lives in the start script, so it rolls back with the commit.
 - **Generated workbooks** record the server's data folder (`/var/data/source_data/20260630`) in Generation_Info and
   Benchmark_Notes.

@@ -248,6 +248,18 @@ def http_error(request: Request, exc: HTTPException):
     return resp
 
 
+@app.exception_handler(AN.LenderBusy)
+def lender_busy(request: Request, exc: AN.LenderBusy):
+    """Memory protection (§9.11.2): another lender's records are still in use; retryable, nothing was loaded."""
+    headers = {"Retry-After": "30"}
+    if "application/json" in request.headers.get("accept", "") or request.url.path.endswith((".csv", ".xlsx")) \
+            or "/exact-loan-age/" in request.url.path:
+        return JSONResponse({"detail": str(exc), "retryable": True}, status_code=503, headers=headers)
+    return templates.TemplateResponse(request, "error.html", {"request": request, "detail": str(exc), "token": "",
+                                                               "version": GB.GENERATOR_VERSION}, status_code=503,
+                                      headers=headers)
+
+
 # ---------------------------------------------------------------- pages
 @app.get("/healthz")
 def healthz():
@@ -826,6 +838,31 @@ def dashboard_prepayment_industries(request: Request, period: str, name: str, st
         raise HTTPException(400, str(e))
     res = NX.industry_year_view(res)      # decision 1: the same industries as the page's default year (live only)
     return dict(res, source="Calculated on request from the release")
+
+
+@app.get("/dashboard/exact-loan-age/section")
+def dashboard_exact_loan_age_section(request: Request, period: str, name: str, state: str, cert: str = "",
+                                     loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "",
+                                     hstart: str = "", hend: str = "", hpin: str = "", la_ind: str = "", la_na: str = ""):
+    """Exact loan age: the card's section (lender total and vintages, SBA benchmark total), calculated when the card is
+    opened rather than with every dashboard (memory, §9.11). Approved methodology only; no borrower data."""
+    current_user(request)
+    valid_period(period)
+    if not M.approved():
+        raise HTTPException(404, "Not available.")
+    t, terr = AN.parse_threshold(threshold)
+    if terr:
+        t = GB.GC.BENCHMARK_STANDARD_MIN
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        raise HTTPException(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        mode, inc = AN.exact_options(la_ind, la_na)
+    except (GB.HZ.HorizonError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return AN.exact_section(period, sel, t, h, mode, inc)
 
 
 @app.get("/dashboard/exact-loan-age/industries")

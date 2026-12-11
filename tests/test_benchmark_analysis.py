@@ -17,6 +17,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import newest_first                    # noqa: E402 - tests/newest_first.py (approved year order)
 
 from webapp import benchmark_analysis as BA
 from webapp import benchmark_static_pool as BSP
@@ -277,8 +278,9 @@ def _render(source, payload):
 
 def test_dashboard_html_kill_switch_equals_6e99148_template(real):
     try:
-        base = subprocess.run(["git", "show", "6e99148:webapp/templates/dashboard.html"], cwd=ROOT, check=True,
-                              capture_output=True, text=True).stdout
+        base = newest_first.apply("templates/dashboard.html", subprocess.run(  # + approved year order only
+            ["git", "show", "6e99148:webapp/templates/dashboard.html"], cwd=ROOT, check=True, capture_output=True,
+            text=True).stdout)
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git history of 6e99148 not available")
     from webapp import app as A

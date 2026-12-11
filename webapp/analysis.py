@@ -2,8 +2,11 @@
 the generator's own modules - validation.Group through threshold_analysis.compute for the bank, and benchmark.aggregate /
 benchmark.tables / threshold_analysis.benchmark_view for the SBA benchmark - i.e. the same calculations as the
 workbook generated for the same criteria. This module only selects and arranges the values for display."""
+import gc
 import json
 import threading
+import time
+import weakref
 from datetime import date
 from collections import OrderedDict
 
@@ -31,8 +34,9 @@ _bank_cache, _bench_cache, _result_cache = OrderedDict(), OrderedDict(), Ordered
 _cre_cache = OrderedDict()
 _bsp_cache = OrderedDict()
 CRE_CACHE, BSP_CACHE = 8, 4
-_exact_cache = OrderedDict()            # exact loan-age sections (lender + SBA selection); live dashboards only
-EXACT_CACHE = 6
+_exact_cache = OrderedDict()            # exact loan-age sections (lender + SBA selection), computed when the card opens
+EXACT_CACHE = 2
+_exact_gate = threading.Lock()          # one exact loan-age calculation at a time (bounded transient memory), outside _lock
 log = logging.getLogger("fbx.analysis")
 _dq_cache = {}
 _status_map = None
@@ -105,20 +109,113 @@ def glossary(first_fy, as_of, bank_label, titles):
     return out
 
 
+class LenderBusy(RuntimeError):
+    """Another lender's records are still in use after BANK_WAIT_S: refused (retryable), never a second record set."""
+
+
+class _Held(dict):
+    """A lender's extracted records (ext / lists of bank_data): a plain dict the process can watch (weak reference), so
+    it knows when no request holds them any more."""
+    __slots__ = ("__weakref__",)
+
+
+# Lender records (MASTER_EXECUTION_PLAN §9.11.1): Wells Fargo's are about 415 MiB, and freed heap is not returned to the
+# OS. At most settings.BANK_CACHE lenders' records are alive in the web process: a request for another lender evicts the
+# cached one, then WAITS until every request still using the evicted records has finished, and only then extracts (one
+# extraction at a time). A wait that exceeds BANK_WAIT_S (a request holding records for that long) is refused with
+# LenderBusy (logged, counted; the app answers 503 with Retry-After): never two lenders' records, never a deadlock.
+_bank_cv = threading.Condition()          # guards _bank_cache, _bank_live, _bank_switching
+_bank_extract = threading.Lock()          # one extraction at a time
+_bank_live = {}                           # key -> (weakref ext, weakref lists) of every extraction not yet freed
+_bank_switching = set()                   # keys being replaced: their live records are not cached again
+BANK_WAIT_S = 120
+bank_stats = {"extractions": 0, "reused_live": 0, "waits": 0, "wait_s": 0.0, "wait_timeouts": 0, "refused": 0}
+
+
+def _released(_ref):
+    with _bank_cv:
+        _bank_cv.notify_all()
+
+
+def _live_pair(key):
+    w = _bank_live.get(key)
+    pair = (w[0](), w[1]()) if w else (None, None)
+    return pair if pair[0] is not None and pair[1] is not None else None
+
+
+def _others_alive(key):
+    for k in [k for k, w in _bank_live.items() if w[0]() is None and w[1]() is None]:
+        del _bank_live[k]
+    return [k for k in _bank_live if k != key]
+
+
+def _bank_hit(key):
+    """Under _bank_cv: the cached pair, or the still-referenced pair of an evicted lender (no second copy)."""
+    if key in _bank_cache:
+        _bank_cache.move_to_end(key)
+        return _bank_cache[key]
+    pair = _live_pair(key)
+    if pair is not None:
+        bank_stats["reused_live"] += 1
+        if not _bank_switching and len(_bank_cache) < max(1, settings.BANK_CACHE):
+            _bank_cache[key] = pair
+    return pair
+
+
 def bank_data(period, sel):
     key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]))
+    with _bank_cv:
+        hit = _bank_hit(key)
+    if hit is not None:
+        return hit
+    with _bank_extract:
+        with _bank_cv:
+            hit = _bank_hit(key)
+            if hit is not None:
+                return hit
+            keep = max(1, settings.BANK_CACHE)
+            while len(_bank_cache) >= keep:
+                _bank_switching.add(_bank_cache.popitem(last=False)[0])
+        try:
+            if _others_alive(key):
+                gc.collect()                                   # records reachable only through reference cycles
+            t0 = time.monotonic()
+            with _bank_cv:
+                if len(_others_alive(key)) >= keep:
+                    bank_stats["waits"] += 1
+                    while len(_others_alive(key)) >= keep:
+                        left = BANK_WAIT_S - (time.monotonic() - t0)
+                        if left <= 0:
+                            bank_stats["wait_timeouts"] += 1
+                            bank_stats["refused"] += 1
+                            bank_stats["wait_s"] += time.monotonic() - t0
+                            log.warning("lender records of %s still in use after %ss: request for %s refused (retryable)",
+                                        [k[1] for k in _others_alive(key)], BANK_WAIT_S, key[1])
+                            raise LenderBusy(f"The server is busy with another lender's loan records (memory protection). "
+                                             f"Please retry {sel['bank_name']} in a minute.")
+                        _bank_cv.wait(min(left, 5))
+                    bank_stats["wait_s"] += time.monotonic() - t0
+            pair = _bank_extract_pair(period, sel)
+            with _bank_cv:
+                bank_stats["extractions"] += 1
+                _bank_live[key] = (weakref.ref(pair[0], _released), weakref.ref(pair[1], _released))
+                _bank_cache[key] = pair
+                return pair
+        finally:
+            with _bank_cv:
+                _bank_switching.clear()
 
-    def make():
-        folder = GB.periods()[period]
-        ext = S.extract_bank(sel["bank_name"], sel["bank_state"], folder, cert=sel["cert"] or None,
-                             location_ids=sel["location_ids"], with_excluded=True)   # eligibility reconciliation
-        ext["excluded_rows"] = EL.compact(ext["excluded_rows"], LA.loan_ref)          # web memory: needed fields only
-        lists = S.build_lists(ext["rows"])
-        unknown = sorted({r[C.F_LOAN_STATUS].strip() for r in ext["rows"]} - set(status_map()))
-        if unknown:
-            raise GB.SourceError(f"LoanStatus values {unknown} are not in the template's Lookup table.")
-        return ext, lists
-    return _lru(_bank_cache, key, make, settings.BANK_CACHE)   # rc1: 1 by default (bounded web memory)
+
+def _bank_extract_pair(period, sel):
+    folder = GB.periods()[period]
+    ext = S.extract_bank(sel["bank_name"], sel["bank_state"], folder, cert=sel["cert"] or None,
+                         location_ids=sel["location_ids"], with_excluded=True)   # eligibility reconciliation
+    ext["excluded_rows"] = EL.compact(ext["excluded_rows"], LA.loan_ref)          # web memory: needed fields only
+    lists = S.build_lists(ext["rows"])
+    unknown = sorted({r[C.F_LOAN_STATUS].strip() for r in ext["rows"]} - set(status_map()))
+    if unknown:
+        raise GB.SourceError(f"LoanStatus values {unknown} are not in the template's Lookup table.")
+    return _Held(ext), _Held(lists)
 
 
 def bench_data(period, threshold, h=None):
@@ -209,6 +306,8 @@ def compute(period, sel, threshold, h=None, provisional=None, exact=None):
             try:
                 p = _apply_cre(base, _lru(_cre_cache, key + (("cre", months),),
                                           lambda: _cre_cached(_extend_cre(base, period, sel, threshold, h, months)), CRE_CACHE))
+            except LenderBusy:
+                raise                                          # retryable refusal: the whole request answers 503
             except Exception as e:                             # noqa: BLE001 - shown on the page, never hidden
                 log.exception("bank CRE / Non-CRE split failed")
                 p = dict(base, cre_error=f"{type(e).__name__}: {e}")
@@ -222,9 +321,8 @@ def compute(period, sel, threshold, h=None, provisional=None, exact=None):
                                               json.dumps(_bsp_settings_key(), sort_keys=True, default=str)),
                                  lambda: benchmark_static_pool(period, labels, h, na, q4), BSP_CACHE)
         mode, inc = exact or ("matched", False)
-        p[EXACT_KEY] = _lru(_exact_cache, key + ("exact", mode, inc),
-                            lambda: exact_loan_age(period, sel, base, h, mode, inc), EXACT_CACHE)
-        return p
+        p[EXACT_KEY] = {"deferred": True, "label": EX.LABEL, "options": {"mode": mode, "include_na": inc}}
+        return p      # the section itself is calculated when the card is opened (exact_section), never here
 
 
 EXACT_KEY = "exact_loan_age"
@@ -241,31 +339,48 @@ def exact_loan_age(period, sel, base, horz, mode="matched", include_na=False):
         as_of = date.fromisoformat(base["criteria"]["as_of"])
         industries = [r["name"] for r in base["bank"]["full"]["total"]["industry"]]
         return EX.section(rows, as_of, horz, GB.periods()[period], industries, mode, include_na)
+    except LenderBusy:
+        raise                                                  # retryable refusal (503), never cached as an error
     except Exception as e:                                     # noqa: BLE001 - shown on the page
         log.exception("exact loan-age section failed")
         return {"label": EX.LABEL, "error": f"{type(e).__name__}: {e}"}
 
 
+def exact_section(period, sel, threshold, h, mode="matched", include_na=False):
+    """The exact loan-age section of one live dashboard, on request (the card's fetch): the confirmed payload comes from
+    compute()'s cache under _lock; the section itself is calculated outside _lock, one at a time (_exact_gate), and
+    the last EXACT_CACHE sections are kept. Same calculation as before (exact_loan_age)."""
+    base = compute(period, sel, threshold, h, provisional=False)
+    if base.get("empty"):
+        return {"label": EX.LABEL, "error": "No eligible loans for this lender in the analysis horizon."}
+    key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold) \
+        + HZ.key(h) + ("exact", mode, include_na)
+    with _exact_gate:                                          # a second request for the same section waits, then hits
+        return _lru(_exact_cache, key, lambda: exact_loan_age(period, sel, base, h, mode, include_na), EXACT_CACHE)
+
+
 def exact_tables(period, sel, horz, mode="matched", include_na=False):
     """Every exact loan-age table for the CSV download: lender total, vintages and industries (the workbook's tables)
     and the SBA total of the selection, computed on request (not cached)."""
-    ext, _ = bank_data(period, sel)
-    rows = HZ.select_disclosed(ext["rows"], horz)[0]
-    as_of = GB.period_date(period)
-    L = EX.lender(rows, as_of, horz, by=("total", "vintage", "industry"))
-    lender_inds = sorted({(r.get("NaicsDescription") or "").strip() or GB.GC.NA_SECTOR for r in rows})
-    inds = [n for n in lender_inds if include_na or not EX.POP.is_na(n)]
-    B = EX.sba(EX.POP.release_table(GB.periods()[period]), horz, inds, mode, include_na)
+    with _exact_gate:                     # lock order: _exact_gate, then the lender's records (never the reverse)
+        ext, _ = bank_data(period, sel)
+        rows = HZ.select_disclosed(ext["rows"], horz)[0]
+        as_of = GB.period_date(period)
+        L = EX.lender(rows, as_of, horz, by=("total", "vintage", "industry"))
+        lender_inds = sorted({(r.get("NaicsDescription") or "").strip() or GB.GC.NA_SECTOR for r in rows})
+        inds = [n for n in lender_inds if include_na or not EX.POP.is_na(n)]
+        B = EX.sba(EX.POP.release_table(GB.periods()[period]), horz, inds, mode, include_na)
     return {"lender": L, "sba": B, "population": EX.describe(horz, mode, include_na, L["na_loans"]), "as_of": as_of}
 
 
 def exact_industries(period, sel, horz, measure):
     """The lender's exact loan-age industry rows of one measure for the card's By industry view: the same lender
     calculation as the CSV download (workbook Tables 2, 4, 6, 8), on request, not cached."""
-    ext, _ = bank_data(period, sel)
-    rows = HZ.select_disclosed(ext["rows"], horz)[0]
-    L = EX.lender(rows, GB.period_date(period), horz, by=("industry",))
-    return EX.industry_rows(L["industry"], measure)
+    with _exact_gate:                     # lock order: _exact_gate, then the lender's records (never the reverse)
+        ext, _ = bank_data(period, sel)
+        rows = HZ.select_disclosed(ext["rows"], horz)[0]
+        L = EX.lender(rows, GB.period_date(period), horz, by=("industry",))
+        return EX.industry_rows(L["industry"], measure)
 
 
 def _bsp_settings_key():

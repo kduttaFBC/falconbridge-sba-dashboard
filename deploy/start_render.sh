@@ -40,6 +40,10 @@ ln -sfn "$DATA/template" reference
 mkdir -p output "$DATA/cache" "$DATA/app_data"
 ln -sfn "$DATA/cache" output/.cache
 
+# Memory (MASTER_EXECUTION_PLAN §9.11.2): at most two glibc malloc arenas. With the default (8 per CPU) the request
+# threads each keep the heap of the lender records they freed, and the web process ratchets up to the 2 GiB limit
+# (2 GiB stress test: 2,029 MiB and OOM-killed by default, flat at 1.0 GiB with 2). Set before Python starts.
+export MALLOC_ARENA_MAX=2
 export FBX_APP_DATA="${FBX_APP_DATA:-$DATA/app_data}"
 export FBX_HOST=0.0.0.0
 export FBX_PORT="${PORT:?Render sets PORT}"

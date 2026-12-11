@@ -149,6 +149,7 @@ def test_release_table_cache_round_trip(tmp_path, monkeypatch):
     back = POP._load(folder, sig)
     assert back is not None and back.industries == ["X"] and back.as_of == AS_OF
     assert [list(getattr(back, n)) for n, _ in POP.ARRAYS] == [list(getattr(t, n)) for n, _ in POP.ARRAYS]
+    assert all(isinstance(getattr(back, n), memoryview) and getattr(back, n).readonly for n, _ in POP.ARRAYS)  # mapped
     assert POP._load(folder, ["other"]) is None
 
 
@@ -167,16 +168,20 @@ def page_payload(text):
 @needs_release
 def test_dashboard_section_and_options(approved):
     t = client.get("/dashboard", params=dict(Q9, horizon="fy2000", tab="benchmark")).text
-    assert 'id="xa-card"' in t and "exact-loan-age.csv" in t
-    x = page_payload(t)[AN.EXACT_KEY]
+    assert 'id="xa-card"' in t and "exact-loan-age.csv" in t and "/dashboard/exact-loan-age/section?" in t
+    stub = page_payload(t)[AN.EXACT_KEY]                               # the page carries no figures: fetched on open
+    assert stub["deferred"] and "lender" not in stub and stub["options"] == {"mode": "matched", "include_na": False}
+    sec = lambda **o: client.get("/dashboard/exact-loan-age/section", params=dict(Q9, horizon="fy2000", **o)).json()
+    x = sec()
     assert x["options"] == {"mode": "matched", "include_na": False}
     tot = x["lender"]["total"]
     assert tot["loans"] == 2116 and round(tot["ages"][4]["cum_prepay"], 6) == 0.450245        # workbook Total, age 5
     assert x["sba"]["disclosure"]["na"]["loans"] > 0
-    y = page_payload(client.get("/dashboard", params=dict(Q9, horizon="fy2000", la_ind="all", la_na="1")).text)
-    assert y[AN.EXACT_KEY]["sba"]["total"]["loans"] == 1414698 > x["sba"]["total"]["loans"]   # workbook benchmark
-    assert y[AN.EXACT_KEY]["lender"] == x["lender"]                    # options change the SBA benchmark only
+    y = sec(la_ind="all", la_na="1")
+    assert y["sba"]["total"]["loans"] == 1414698 > x["sba"]["total"]["loans"]   # workbook benchmark
+    assert y["lender"] == x["lender"]                                  # options change the SBA benchmark only
     assert client.get("/dashboard", params=dict(Q9, la_ind="some")).status_code == 400
+    assert client.get("/dashboard/exact-loan-age/section", params=dict(Q9, la_ind="some")).status_code == 400
 
 
 @needs_release
@@ -237,5 +242,6 @@ def test_kill_switch_and_saved_payload(monkeypatch):
     assert 'id="xa-card"' not in t
     assert client.get("/dashboard/exact-loan-age.csv", params=Q9).status_code == 404
     assert client.get("/dashboard/exact-loan-age/industries", params=Q9).status_code == 404
+    assert client.get("/dashboard/exact-loan-age/section", params=Q9).status_code == 404
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     assert AN.EXACT_KEY not in AN.compute(P9, sel, 350000, provisional=False)    # saved / audited payload

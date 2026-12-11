@@ -19,6 +19,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import newest_first                    # noqa: E402 - tests/newest_first.py (approved year order)
 from fastapi.testclient import TestClient
 from jinja2 import ChoiceLoader, DictLoader
 
@@ -142,8 +143,9 @@ def test_min_vintages_suppresses_display_only():
 # ---------------------------------------------------------------- b. flag off: unchanged output
 def _base_templates():
     try:
-        return {n: subprocess.run(["git", "show", f"6e99148:webapp/templates/{n}"], cwd=ROOT, capture_output=True,
-                                  check=True, text=True).stdout for n in ("dashboard.html", "compare.html")}
+        return {n: newest_first.apply(f"templates/{n}", subprocess.run(
+                    ["git", "show", f"6e99148:webapp/templates/{n}"], cwd=ROOT, capture_output=True, check=True,
+                    text=True).stdout) for n in ("dashboard.html", "compare.html")}   # + approved year order only
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git history with 6e99148 not available")
 
