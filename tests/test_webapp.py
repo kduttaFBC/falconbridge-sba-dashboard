@@ -585,6 +585,7 @@ def test_source_note_disclosure_facts():
         pytest.skip("protected source-notes file absent (kept outside Git)")
     assert SN.notes(), "protected source-notes file is empty"
     for (period, cert), note in SN.notes().items():
+        ext = _ = None                     # release the previous lender's records first (one lender at a time, §9.11.2)
         entry = GB.directory(period)
         name, state = next(k for k, v in entry.items() if cert in v["certs"] and v["eligible"])
         sel = GB.resolve(period, name, state, cert)

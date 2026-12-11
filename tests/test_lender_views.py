@@ -434,6 +434,7 @@ def test_naics_codes_are_exact_for_the_demo_banks(saved):
     """Each industry of the three demo banks has exactly one NAICS code in the source rows, so the workbook's
     'Min of NaicsCode' is the industry's code (read-only check of the 2026-06-30 release)."""
     for k in ("metro", "finwise", "shoreham"):
+        ext = _ = None                     # release the previous lender's records first (one lender at a time, §9.11.2)
         name, state, cert = BANKS[k]
         ext, _ = AN.bank_data("20260630", GB.resolve("20260630", name, state, cert))
         codes = {}

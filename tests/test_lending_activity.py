@@ -30,6 +30,7 @@ MEASURES = ("loans", "gross", "guar", "unguar", "default_loans", "default_gross"
 def data():
     out = {}
     for k, b in BANKS.items():
+        ext = _ = None                     # release the previous lender's records first (one lender at a time, §9.11.2)
         sel = GB.resolve("20260630", *b)
         ext, _ = AN.bank_data("20260630", sel)
         out[k] = {"sel": sel, "rows": ext["rows"], "payload": AN.compute("20260630", sel, 350000, provisional=False),

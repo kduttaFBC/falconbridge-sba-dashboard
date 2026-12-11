@@ -244,6 +244,7 @@ def test_kill_switch_identical_to_6e99148(old_views, old_tree, monkeypatch):
 def payloads():
     out = {}
     for key, P, lender in (("ubb", P9, UBB), ("um", P6, US_METRO), ("hope", P9, HOPE)):
+        ext = _ = None                     # release the previous lender's records first (one lender at a time, §9.11.2)
         sel = GB.resolve(P, *lender, None)
         for hk in ("full", "10y"):
             h = AN.horizon(P, hk)
