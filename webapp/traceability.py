@@ -144,5 +144,25 @@ SECTION_KEYS = {
 }
 
 
-def for_section(section):
-    return [BY_KEY[k] for k in SECTION_KEYS.get(section, ())]
+# §9.12 consolidated criteria: the same entries with the population texts of the FirstDisbursementDate basis
+CONSOLIDATED_TEXT = {
+    BANK_POP: "Analysis population: the lender's eligible loans first disbursed in the analysis horizon, in the selected "
+              "loan segment, with the selected N/A option (Full history: every disbursement year)",
+    FY_POP: "Analysis population restricted to FirstDisbursementDate on or after 1999-10-01 (benchmark comparison basis)",
+    SBA_POP: "SBA 7(a) loans first disbursed on or after 1999-10-01, not CANCLD, in the lender's industries, selected by "
+             "the same analysis horizon, loan segment and N/A option",
+    "Eligible loans with ApprovalDate in the analysis horizon window":
+        "Eligible loans with FirstDisbursementDate in the analysis horizon window, in the selected loan segment, with "
+        "the selected N/A option",
+    "Analysis population with ApprovalFiscalYear >= 2000": "Analysis population with FirstDisbursementDate >= 1999-10-01",
+    "SBA loans: ApprovalFiscalYear >= 2000, LoanStatus not CANCLD, FirstDisbursementDate present":
+        "SBA loans: FirstDisbursementDate >= 1999-10-01, LoanStatus not CANCLD, the same horizon, loan segment and N/A "
+        "option",
+}
+
+
+def for_section(section, consolidated=False):
+    out = [BY_KEY[k] for k in SECTION_KEYS.get(section, ())]
+    if consolidated:
+        out = [{k: CONSOLIDATED_TEXT.get(v, v) if isinstance(v, str) else v for k, v in e.items()} for e in out]
+    return out

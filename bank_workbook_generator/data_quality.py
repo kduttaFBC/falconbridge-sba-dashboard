@@ -453,6 +453,11 @@ def undisbursed_in_window(rel, selection, horizon=None):
     if horizon and horizon.get("filter"):
         mine = [x for x in mine if x["approval_date"] and horizon["start"] <= x["approval_date"] <= horizon["end"]]
     by = Counter(x["status"] for x in mine)
+    rule = ("Approved in the window but never disbursed (no FirstDisbursementDate); outside the analysed "
+            "population by the existing eligibility rule, so not in any figure. Cancelled loans are not counted.")
+    if horizon and horizon.get("basis") == "disbursement":     # §9.12: kept as a separate approval-based disclosure
+        rule = ("Separate approval-based disclosure: loans with an ApprovalDate in the window that were never disbursed "
+                "(no FirstDisbursementDate). The analysis selects loans by FirstDisbursementDate, so these loans are "
+                "outside every figure. Cancelled loans are not counted.")
     return {"loans": len(mine), "orig": sum(x["orig"] for x in mine), "by_status": dict(sorted(by.items())),
-            "rule": "Approved in the window but never disbursed (no FirstDisbursementDate); outside the analysed "
-                    "population by the existing eligibility rule, so not in any figure. Cancelled loans are not counted."}
+            "rule": rule}

@@ -39,7 +39,7 @@ def disclosure(horz, rows_all, rows, excluded, bdata, n_industries, as_of, undis
     out = {"excluded": {"lender": excluded,
                         "benchmark": {"loans": bdata.get("missing_approval_dates", 0) if horz["filter"] else 0,
                                       "orig": bdata.get("missing_approval_orig", 0) if horz["filter"] else 0},
-                        "rule": HZ.RULES["missing_approval_date"]},
+                        "rule": HZ.rule("missing_approval_date", horz)},
            "undisbursed": undisbursed}
     if horz["filter"]:
         def vint(rs):
@@ -81,12 +81,24 @@ def bench_period_label(horz, as_of):
             f"(as of {as_of.month}/{as_of.year})")
 
 
+def _w(horz):
+    """Date-basis wording (§9.12): the consolidated criteria select by FirstDisbursementDate, the earlier horizon by
+    ApprovalDate. Wording only; the earlier texts are unchanged."""
+    c = HZ.is_consolidated(horz)
+    return {"v": "first disbursed" if c else "approved", "V": "FIRST DISBURSED" if c else "APPROVED",
+            "df": "FirstDisbursementDate" if c else "ApprovalDate", "win": "disbursement window" if c else "approval window",
+            "Win": "Disbursement window" if c else "Approval window", "dates": "disbursement dates" if c else "approval dates",
+            "nf": "disbursement-date" if c else "approval-date",
+            "sel": " and meeting the loan segment and N/A criteria" if c else ""}
+
+
 def info_rows(horz, disc=None, n_all=None, n_rows=None):
     """Generation_Info rows. Every workbook names its horizon; the job's post-check reads these rows back."""
+    w = _w(horz)
     rows = [("Analysis horizon", horz["label"]),
             ("Analysis horizon: kind", horz["kind"]),
-            ("Analysis horizon: approval window", f"{horz['start'] or 'first record'} to {horz['end']}"
-             + ("" if horz["filter"] else " (no approval-date filter)")),
+            (f"Analysis horizon: {w['win']}", f"{horz['start'] or 'first record'} to {horz['end']}"
+             + ("" if horz["filter"] else f" (no {w['nf']} filter)")),
             ("Analysis horizon: performance observed through (AsOfDate)", horz["as_of"]),
             ("Analysis horizon methodology", HZ.METHODOLOGY)]
     if HZ.is_consolidated(horz):                # MASTER_EXECUTION_PLAN §9.12 (client approval 14 December 2026)
@@ -101,15 +113,17 @@ def info_rows(horz, disc=None, n_all=None, n_rows=None):
     if horz["filter"]:
         ex = disc["excluded"]
         rows += [
-            ("Analysis horizon: lender population", f"{n_rows:,} of the lender's {n_all:,} eligible loans approved in "
-             "the window are written to the FOIA tab; every sheet, check and benchmark comparison uses them only. "
+            ("Analysis horizon: lender population", f"{n_rows:,} of the lender's {n_all:,} eligible loans {w['v']} in "
+             f"the window{w['sel']} are written to the FOIA tab; every sheet, check and benchmark comparison uses them only. "
              f"See {SHEET}."),
-            ("Analysis horizon: excluded, missing or unreadable ApprovalDate (H1)",
+            (f"Analysis horizon: excluded, missing or unreadable {w['df']} (H1)",
              f"lender {ex['lender']['loans']:,} loans / ${ex['lender']['orig']:,.0f}; SBA benchmark "
              f"{ex['benchmark']['loans']:,} loans / ${ex['benchmark']['orig']:,.0f}"),
-            ("Analysis horizon: SBA benchmark", "SBA loans approved in the same window and FY2000 onward (D5), in the "
+            ("Analysis horizon: SBA benchmark", (("SBA loans first disbursed in the same window and on or after "
+             "1999-10-01 (FY2000 onward, D5), meeting the same loan segment and N/A criteria") if HZ.is_consolidated(horz)
+             else "SBA loans approved in the same window and FY2000 onward (D5)") + ", in the "
              f"lender's {disc['benchmark']['industries_in_horizon']} industries among its loans in the window (D4; "
-             f"{disc['benchmark']['industries_all_history']} across all approval dates)."),
+             f"{disc['benchmark']['industries_all_history']} across all {w['dates']})."),
             ("Analysis horizon: cumulative performance", "Statuses, charge-offs and payoffs are observed through the "
              "AsOfDate whatever the window end date: cumulative performance to date, not a default probability over "
              "a fixed period; younger cohorts have had less time to default.")]
@@ -121,19 +135,24 @@ def notes_rows(horz, disc):
     if not horz["filter"]:
         return []
     ex = disc["excluded"]["benchmark"]
+    w = _w(horz)
     return [("head", "Analysis horizon (applies to every benchmark figure in this workbook)", None, None),
-            ("row", "Approval window", f"SBA loans approved {horz['start']} to {horz['end']} (inclusive) AND approved "
-             f"FY{C.BENCHMARK_FIRST_FY} onward (D5); performance observed through {horz['as_of']}.", horz["label"]),
+            ("row", w["Win"], (f"SBA loans first disbursed {horz['start']} to {horz['end']} (inclusive) AND on or after "
+             f"1999-10-01 (FY{C.BENCHMARK_FIRST_FY} onward, D5), meeting the same loan segment and N/A criteria; "
+             f"performance observed through {horz['as_of']}." if HZ.is_consolidated(horz) else
+             f"SBA loans approved {horz['start']} to {horz['end']} (inclusive) AND approved "
+             f"FY{C.BENCHMARK_FIRST_FY} onward (D5); performance observed through {horz['as_of']}."), horz["label"]),
             ("row", "Industry matching (D4 / H2)", f"The lender's {disc['benchmark']['industries_in_horizon']} "
-             "industries among its loans approved in the window "
-             f"({disc['benchmark']['industries_all_history']} across all approval dates).", HZ.RULES["fy2000_industries"]),
-            ("row", "Loans without a readable ApprovalDate (H1)", f"{ex['loans']:,} SBA loans, ${ex['orig']:,.0f} "
-             "original amount: excluded from this window, disclosed, not inferred.", HZ.RULES["missing_approval_date"])]
+             f"industries among its loans {w['v']} in the window "
+             f"({disc['benchmark']['industries_all_history']} across all {w['dates']}).", HZ.rule("fy2000_industries", horz)),
+            ("row", f"Loans without a readable {w['df']} (H1)", f"{ex['loans']:,} SBA loans, ${ex['orig']:,.0f} "
+             "original amount: excluded from this window, disclosed, not inferred.", HZ.rule("missing_approval_date", horz))]
 
 
 def write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps_info):
     """Analysis_Horizon: the dashboard's horizon disclosures, as values, with the population reconciliation."""
     ws = wb.create_sheet(SHEET)
+    w = _w(horz)
     bold, head = Font(bold=True), PatternFill("solid", fgColor="DCE6F1")
     ex = disc["excluded"]
     n_in, in_orig = len(rows), sum(_orig(r) for r in rows)
@@ -141,14 +160,15 @@ def write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps_info):
     out_o = all_orig - in_orig - ex["lender"]["orig"]
     ws["A1"] = f"Analysis horizon - {horz['label']}"
     ws["A1"].font = Font(bold=True, size=13)
-    ws["A2"] = ("Every figure in this workbook covers only the lender's eligible loans APPROVED in the window below "
-                "(start and end inclusive), and the SBA benchmark the SBA loans approved in the same window. Statuses, "
+    ws["A2"] = (f"Every figure in this workbook covers only the lender's eligible loans {w['V']} in the window below "
+                f"(start and end inclusive){w['sel']}, and the SBA benchmark the SBA loans {w['v']} in the same window"
+                f"{w['sel'].replace(' and meeting', ', meeting')}. Statuses, "
                 "charge-offs and payoffs are observed through the reporting date: cumulative performance to date, not a "
                 "default probability over a fixed period. Published records, dates and data-quality classifications are "
                 "unchanged.")
     kv = [("label", "Analysis horizon", horz["label"], None), ("kind", "Horizon kind", horz["kind"], None),
-          ("start", "Approval window: start (inclusive)", date.fromisoformat(horz["start"]), "yyyy-mm-dd"),
-          ("end", "Approval window: end (inclusive)", date.fromisoformat(horz["end"]), "yyyy-mm-dd"),
+          ("start", f"{w['Win']}: start (inclusive)", date.fromisoformat(horz["start"]), "yyyy-mm-dd"),
+          ("end", f"{w['Win']}: end (inclusive)", date.fromisoformat(horz["end"]), "yyyy-mm-dd"),
           ("as_of", "Reporting date (SBA FOIA AsOfDate): performance observed through",
            date.fromisoformat(horz["as_of"]), "yyyy-mm-dd"),
           ("methodology", "Horizon methodology", HZ.METHODOLOGY, None)]
@@ -158,10 +178,13 @@ def write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps_info):
         if fmt:
             ws[CELL[k]].number_format = fmt
     ws["A11"], ws["B11"], ws["C11"] = "Lender population", "Loans", "Original amount ($)"
-    for k, label, n, o in (("all", "Eligible loans of the lender, all approval dates", n_all, all_orig),
-                           ("in", "Approved in the window: the analysed population (FOIA tab)", n_in, in_orig),
-                           ("outside", "Approved outside the window", out_n, out_o),
-                           ("h1", "Excluded: missing or unreadable ApprovalDate (H1, disclosed)", ex["lender"]["loans"],
+    cons = HZ.is_consolidated(horz)
+    for k, label, n, o in (("all", f"Eligible loans of the lender, all {w['dates']}", n_all, all_orig),
+                           ("in", (f"First disbursed in the window{w['sel']}: the analysed population (FOIA tab)" if cons
+                                   else "Approved in the window: the analysed population (FOIA tab)"), n_in, in_orig),
+                           ("outside", ("Not selected: first disbursed outside the window, or outside the loan segment / "
+                                        "N/A criteria" if cons else "Approved outside the window"), out_n, out_o),
+                           ("h1", f"Excluded: missing or unreadable {w['df']} (H1, disclosed)", ex["lender"]["loans"],
                             ex["lender"]["orig"])):
         r = int(CELL[k][1:])
         ws.cell(r, 1, label)
@@ -171,7 +194,9 @@ def write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps_info):
     ws["B16"] = '=IF(B13+B14+B15=B12,"PASS","FAIL")'
     ws["C16"] = '=IF(ABS(C13+C14+C15-C12)<0.005,"PASS","FAIL")'
     u = disc["undisbursed"]
-    ws["A18"] = "Undisbursed approvals in the window (D7): outside the analysed population, in no figure"
+    ws["A18"] = ("Separate approval-based disclosure (D7): loans with an ApprovalDate in the window never disbursed; "
+                 "outside the disbursement-based population, in no figure" if cons else
+                 "Undisbursed approvals in the window (D7): outside the analysed population, in no figure")
     if "error" in u:
         ws["B18"] = f"not available: {u['error']}"
     else:
@@ -179,20 +204,22 @@ def write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps_info):
         ws["B18"].number_format, ws["C18"].number_format = INT, USD
         ws["D18"] = "; ".join(f"{k} {v}" for k, v in u["by_status"].items()) or "none"
     ws["A20"], ws["B20"], ws["C20"] = "SBA benchmark", "Loans", "Original amount ($)"
-    ws["A21"] = "Benchmark population: approved in the window AND FY2000 onward (D5), all industries"
+    ws["A21"] = ("Benchmark population: first disbursed in the window AND from 1999-10-01 (D5), same loan segment and "
+                 "N/A criteria, all industries" if cons else
+                 "Benchmark population: approved in the window AND FY2000 onward (D5), all industries")
     ws["B21"], ws["C21"] = btot[0], btot[1]
-    ws["A22"] = "Benchmark loans excluded: missing or unreadable ApprovalDate (H1)"
+    ws["A22"] = f"Benchmark loans excluded: missing or unreadable {w['df']} (H1)"
     ws["B22"], ws["C22"] = ex["benchmark"]["loans"], ex["benchmark"]["orig"]
     ws["A23"] = "Industries matched (D4): the lender's industries among its loans in the window"
     ws["B23"] = disc["benchmark"]["industries_in_horizon"]
-    ws["C23"] = f"of {disc['benchmark']['industries_all_history']} across all of the lender's approval dates"
+    ws["C23"] = f"of {disc['benchmark']['industries_all_history']} across all of the lender's {w['dates']}"
     ws["A24"] = disc["benchmark"]["rule"]
     for c in ("B21", "B22", "B23"):
         ws[c].number_format = INT
     for c in ("C21", "C22"):
         ws[c].number_format = USD
     ws["A26"] = "Vintage coverage (D7): " + disc["coverage"]["rule"]
-    heads = ("Vintage (FirstDisbursementDate year)", "Loans approved in the window", "All eligible loans of the vintage",
+    heads = ("Vintage (FirstDisbursementDate year)", f"Loans {w['v']} in the window{w['sel']}", "All eligible loans of the vintage",
              "Coverage", "Original amount in the window ($)", "Original amount, all ($)", "Vintage status",
              "PerformanceSummary row")
     for c, h in enumerate(heads, start=1):
@@ -216,7 +243,7 @@ def write_sheet(wb, horz, disc, n_all, all_orig, rows, btot, ps_info):
     ws.cell(last + 1, 2, f"=SUM(B{COV_HEAD + 1}:B{last})").number_format = INT
     ws.cell(last + 1, 3, f"=SUM(C{COV_HEAD + 1}:C{last})").number_format = INT
     ws.cell(last + 3, 1, "Rules").font = bold
-    for i, t in enumerate((HZ.RULES["missing_approval_date"], HZ.RULES["fy2000_industries"], u.get("rule", "")),
+    for i, t in enumerate((HZ.rule("missing_approval_date", horz), HZ.rule("fy2000_industries", horz), u.get("rule", "")),
                           start=last + 4):
         ws.cell(i, 1, t)
     for col, w in zip("ABCDEFGH", (70, 22, 22, 12, 22, 22, 28, 22)):
@@ -247,13 +274,13 @@ def checks(horz, disc, n_rows, n_all, ps_info, n_industries):
          fld, 0, INT),
         (sec, f"FOIA rows {verb} after the window end ({e})", f'=COUNTIFS({col},">"&{d(e)})',
          fld, 0, INT),
-        (sec, "PerformanceSummary # of Loans Orig. (K6) = loans approved in the window", f"={C.SH_SUMMARY}!K6",
+        (sec, f"PerformanceSummary # of Loans Orig. (K6) = loans {verb} in the window", f"={C.SH_SUMMARY}!K6",
          "ApprovalDate, FirstDisbursementDate, LoanStatus", n_rows, INT),
         (sec, "Analysis_Horizon population: in window + outside + excluded (H1) = all eligible loans",
-         f"={SHEET}!B13+{SHEET}!B14+{SHEET}!B15", "ApprovalDate", n_all, INT),
+         f"={SHEET}!B13+{SHEET}!B14+{SHEET}!B15", fld, n_all, INT),
         (sec, "Industry rows on PerformanceSummary = the lender's industries among its loans in the window (D4)",
          f"=ROWS({C.SH_SUMMARY}!B{min(ps_info['sector_rows'].values())}:B{max(ps_info['sector_rows'].values())})",
-         "NaicsDescription, ApprovalDate", n_industries, INT),
+         f"NaicsDescription, {fld}", n_industries, INT),
     ]
     yr, dx = ps_info["year_rows"], ps_info["date_exception_row"]
     for i, v in enumerate(disc["coverage"]["vintages"]):

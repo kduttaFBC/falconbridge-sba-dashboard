@@ -12,7 +12,7 @@
 
 <section class="card">
   <h2>% Cum. Defaulted: the bank and three SBA comparisons</h2>
-  <p class="muted bm-sub">Loans approved FY2000 onward &middot; original loan amounts &middot; cumulative to {{ m.as_of_text }}</p>
+  <p class="muted bm-sub">Loans {{ m.verb or "approved" }} FY2000 onward &middot; original loan amounts &middot; cumulative to {{ m.as_of_text }}</p>
   <div class="bm-scale">
     {% for s in m.scale %}
     <div class="bm-row{% if s.bank %} bank{% endif %}">

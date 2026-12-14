@@ -346,8 +346,9 @@ def write_readme(wb, ctx, section, meta, calc_sheets):
                        f"LocationIDs {', '.join(c.get('location_ids') or []) or 'all'})"),
             ("SBA FOIA release", f"{c['period']} (AsOfDate {c['as_of']})"),
             *([("Source integrity", meta["integrity"])] if meta.get("integrity") else []),
-            ("Analysis horizon", (f"{h.get('label', '')}: loans approved {h.get('start')} to {h.get('end')}"
-                                  if h.get("filter") else "Full history (every approval year)")),
+            ("Analysis horizon", (f"{h.get('label', '')}: loans {GB.HZ.verb(h)} {h.get('start')} to {h.get('end')}"
+                                  if h.get("filter") else "Full history (every "
+                                  f"{'disbursement' if GB.HZ.is_consolidated(h) else 'approval'} year)")),
             ("Size threshold", f"${ctx.t:,} (Standard: GrossApproval rounded to whole dollars > threshold)"),
             *([("Analysis criteria", h.get("description", "") + f"; loan segment {GB.HZ.SEGMENT_LABELS[h['segment']]}; "
                 f"N/A and missing NAICS {'included' if h['include_na'] else 'excluded'} (consolidated criteria, client "
@@ -416,12 +417,12 @@ def write_filters(wb, ctx, extra=()):
         ws.append(list(r))
 
 
-def write_methods(wb, section, extra_rows=()):
+def write_methods(wb, section, extra_rows=(), consolidated=False):
     ws = wb.create_sheet("Methods")
     heads = ["Key", "Figure", "FalconBridge workbook requirement", "Formula", "Numerator", "Denominator", "Population",
              "Default definition", "Coverage", "Basis", "Requirement ID"]
     _header(ws, heads, [14, 30, 36, 50, 30, 30, 44, 30, 16, 60, 12])
-    for e in TR.for_section(section):
+    for e in TR.for_section(section, consolidated):
         ws.append([e[k] for k in TR.FIELDS])
     for r in extra_rows:
         ws.append(list(r))
@@ -922,7 +923,7 @@ def build(section, payload, ext, rows, as_of, status_map, horizon, threshold, ta
     calc_sheets = BUILDERS[section](wb, ctx)
     write_filters(wb, ctx)
     extra = getattr(ctx, "methods_extra", [])
-    write_methods(wb, section, extra)
+    write_methods(wb, section, extra, GB.HZ.is_consolidated(ctx.h))
     notes = [("Source of loan records", f"SBA 7(a) FOIA release {payload['criteria']['period']}, read now from the "
                                          "release files (the same records the application uses)")]
     if source != "Dashboard":

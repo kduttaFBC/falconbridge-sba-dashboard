@@ -238,7 +238,7 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     rows, h1 = HZ.select_disclosed(rows_all, horz)
     if horz["filter"] or HZ.is_consolidated(horz):
         log(f"Analysis horizon: {horz['description']} - {len(rows):,} of {len(rows_all):,} eligible loans"
-            + (f"; {h1['loans']} without a readable ApprovalDate excluded (H1)" if h1["loans"] else ""))
+            + (f"; {h1['loans']} without a readable {HZ.date_field(horz)} excluded (H1)" if h1["loans"] else ""))
         if not rows:
             raise SystemExit(f"Not generated: no eligible loan of '{bank_name}, {bank_state}' meets the analysis "
                              f"criteria ({horz['description']}). An empty population has no figures "
@@ -381,9 +381,12 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
          "Requires the lender's loan tape (current unguaranteed balances, WALA, credit and SBSS scores); not in FOIA."),
         ("Benchmark (PerformanceSummary X:CE): status", "PRELIMINARY industry-matched SBA 7(a) benchmark, "
          "FalconBridge's SBA Orig_v2 method; subject to FalconBridge's methodology confirmation. See Benchmark_Notes."),
-        ("Benchmark: source", f"Public SBA 7(a) FOIA, AsOfDate {as_of:%m/%d/%Y} (same release folder), ApprovalFiscalYear "
-         f">= {C.BENCHMARK_FIRST_FY}, LoanStatus not CANCLD, FirstDisbursementDate present"
-         + (f", ApprovalDate {horz['start']} to {horz['end']} (analysis horizon)" if horz["filter"] else "")
+        ("Benchmark: source", f"Public SBA 7(a) FOIA, AsOfDate {as_of:%m/%d/%Y} (same release folder), "
+         + (("FirstDisbursementDate on or after 1999-10-01, LoanStatus not CANCLD"
+             + (f", FirstDisbursementDate {horz['start']} to {horz['end']} (analysis horizon)" if horz["filter"] else "")
+             + ", the analysis loan segment and N/A option") if HZ.is_consolidated(horz) else
+            (f"ApprovalFiscalYear >= {C.BENCHMARK_FIRST_FY}, LoanStatus not CANCLD, FirstDisbursementDate present"
+             + (f", ApprovalDate {horz['start']} to {horz['end']} (analysis horizon)" if horz["filter"] else "")))
          + "; files read as published (FalconBridge's source-import errors are not reproduced)"),
         ("Benchmark: population (loans / original GrossApproval)", f"{btot[0]:,} / ${btot[1]:,.0f}"),
         ("Benchmark: lender's industries used for vintage rows and row 6", len(sector_labels)),
@@ -448,7 +451,8 @@ def main():
     ap.add_argument("--threshold", type=int, help=f"original loan balance threshold in whole dollars (default "
                                                    f"{C.BENCHMARK_STANDARD_MIN})")
     ap.add_argument("--horizon", choices=HZ.KINDS, default="full",
-                    help="analysis horizon (ApprovalDate cohort): full (default), 5y, 10y, 20y, fy2000 or custom")
+                    help="analysis horizon (ApprovalDate cohort; the web application's consolidated criteria select by "
+                         "FirstDisbursementDate): full (default), 5y, 10y, 20y, fy2000 or custom")
     ap.add_argument("--horizon-start", help="custom horizon: first approval date, YYYY-MM-DD (inclusive)")
     ap.add_argument("--horizon-end", help="custom horizon: last approval date, YYYY-MM-DD (inclusive)")
     a = ap.parse_args()

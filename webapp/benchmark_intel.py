@@ -66,7 +66,8 @@ def compute(saved, bdata=None):
     if "benchmark" not in p or "fy2000" not in p.get("bank", {}):
         raise BenchmarkIntelError("the Saved Analysis has no benchmark or FY2000+ bank figures")
     if bdata is None:
-        bdata = AN.bench_data(c["period"], c["threshold"])
+        hz = c.get("horizon")                  # §9.12: the SBA population of the analysis's own criteria
+        bdata = AN.bench_data(c["period"], c["threshold"], hz if AN.HZ.is_consolidated(hz) else None)
     b0 = p["benchmark"]["total"]["total"]
     sectors = p["benchmark"]["total"]["sector"]
     names = [s["name"] for s in sectors]
@@ -104,7 +105,7 @@ def compute(saved, bdata=None):
     # ---- bank side (frozen FY2000+ population)
     R_orig, R_def = bank_t["orig"], bank_t["chgoff_orig"]
     if not R_orig:
-        raise BenchmarkIntelError("the bank has no loans approved FY2000 onward")
+        raise BenchmarkIntelError(f"the bank has no loans {AN.HZ.verb(c.get('horizon'))} FY2000 onward")
     if not _close(sum(r["orig"] for r in bank_i.values()), R_orig) or \
             not _close(sum(r["chgoff_orig"] for r in bank_i.values()), R_def):
         raise BenchmarkIntelError("bank industry rows do not add up to the bank's FY2000+ totals")

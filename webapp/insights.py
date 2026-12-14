@@ -166,9 +166,10 @@ def build(p):
     c, B = p["criteria"], p["bank"]
     t_label = f"${c['threshold']:,}"
     hz = c.get("horizon") or {}
+    v = "first disbursed" if hz.get("basis") == "disbursement" else "approved"     # §9.12 date-basis wording
     filt = bool(hz.get("filter"))                 # Step 5: wording for a selected analysis horizon (Full history unchanged)
     fy_start = max(hz.get("start") or "", "1999-10-01") if filt else None
-    period = f"Loans approved {hz.get('start')} to {hz.get('end')}; performance observed through {c['as_of']}." if filt else ""
+    period = f"Loans {v} {hz.get('start')} to {hz.get('end')}; performance observed through {c['as_of']}." if filt else ""
     names = {"total": "all loans", "above": f"loans above {t_label}", "below": f"loans at or below {t_label}"}
     out = {"rules": RULES, "severity_note": SEVERITY_NOTE, "groups": {}}
     cre = p.get("provisional_cre")           # Stream D: only in a live payload (approved methodology on)
@@ -194,7 +195,7 @@ def build(p):
             "" if filt and g == "total" else f" {period}" if filt else " Full history in SBA FOIA data.")})
         if filt and g == "total":                 # concise: the full methodology disclosure is the notice above
             lines.insert(0, {"kind": "limit", "label": "Analysis horizon", "text":
-                             f"{hz.get('label')}: loans approved {hz.get('start')} to {hz.get('end')}, performance "
+                             f"{hz.get('label')}: loans {v} {hz.get('start')} to {hz.get('end')}, performance "
                              f"observed through {c['as_of']} (see the notice above)."})
         if g == "total" and p.get("seasoning"):
             sz = p["seasoning"]
@@ -227,9 +228,9 @@ def build(p):
         pre = t["loans"] - f["loans"]
         if not s["comparison"]:
             lines.append({"kind": "limit", "label": "SBA benchmark", "text":
-                          ("Not comparable: the bank has no loans approved FY2000 or later, the period covered by the "
+                          (f"Not comparable: the bank has no loans {v} FY2000 or later, the period covered by the "
                            "SBA benchmark.") if not filt else
-                          (f"Not comparable: none of the bank's loans in the selected period was approved on or after "
+                          (f"Not comparable: none of the bank's loans in the selected period was {v} on or after "
                            f"{fy_start} (FY2000 onward), the period covered by the SBA benchmark.")})
         else:
             for key, label in (("cum_def", "% Cum. Defaulted"), ("severity", "% Loss Severity"),
@@ -237,12 +238,12 @@ def build(p):
                 word, text = compare(cm[key]["bank"], cm[key]["sba"], label)
                 comp.append({"measure": key, "label": label, "direction": word, "text": text,
                              "bank": cm[key]["bank"], "sba": cm[key]["sba"], "diff": cm[key]["diff"]})
-            basis = ((f"bank loans approved FY2000 onward ({plural(f['loans'], 'loan')}" if not filt else
-                      f"bank loans approved {fy_start} to {hz.get('end')} ({plural(f['loans'], 'loan')}")
+            basis = ((f"bank loans {v} FY2000 onward ({plural(f['loans'], 'loan')}" if not filt else
+                      f"bank loans {v} {fy_start} to {hz.get('end')} ({plural(f['loans'], 'loan')}")
                      + (f"; {plural(pre, 'earlier loan')} excluded" if pre else "") + ")")
             lines.append({"kind": "limit" if s["limited"] else "comparison", "label": "Versus SBA benchmark",
                           "text": f"{comp[0]['text']} Basis: {basis}"
-                          + ("; SBA loans approved in the same window, in the lender's industries within it" if filt else "")
+                          + (f"; SBA loans {v} in the same window, in the lender's industries within it" if filt else "")
                           + ". Overall rates are not adjusted for differences "
                           "in portfolio age, loan size or industry mix; compare vintage by vintage before drawing "
                           "conclusions."
@@ -267,8 +268,8 @@ def build(p):
         out["groups"]["total"]["lines"].append({"kind": "limit", "label": "Loan term" if cre.get("approved") else
                                                 "Loan term (provisional)", "text":
                                                 "% Cum. Defaulted by loan term ("
-                                                + (f"bank loans approved {fy_start} to {hz.get('end')}" if filt else
-                                                   "bank loans approved FY2000 onward")
+                                                + (f"bank loans {v} {fy_start} to {hz.get('end')}" if filt else
+                                                   f"bank loans {v} FY2000 onward")
                                                 + ", same basis as the comparison above): " + ("; ".join(parts)) + ". "
                                                 + f"{cre['label']}. {cre['disclosure']}."})
     return out

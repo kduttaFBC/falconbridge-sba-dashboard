@@ -188,21 +188,22 @@ def bench_rows(payload):
 def scope(h):
     """Period wording of a comparison: Full history, or the selected approval window (the same wording as the
     dashboard and the workbook's Threshold_Analysis). The window is identical in every column by construction."""
+    v, yrs = ("first disbursed", "disbursement years") if (h or {}).get("basis") == "disbursement" else ("approved", "approval years")
     if not h or not h.get("filter"):
         return {"filter": False, "full": "Full history", "fy": "FY2000 onward", "fy_short": "FY2000+",
-                "full_long": "Bank: every loan in the lender's full history (all approval years), as on the dashboard's "
+                "full_long": f"Bank: every loan in the lender's full history (all {yrs}), as on the dashboard's "
                              "Performance Summary.",
-                "fy_long": "Bank: loans approved FY2000 onward, the population used in every benchmark comparison.",
-                "bench_period": "loans approved FY2000 onward", "line": "Full available history"}
+                "fy_long": f"Bank: loans {v} FY2000 onward, the population used in every benchmark comparison.",
+                "bench_period": f"loans {v} FY2000 onward", "line": "Full available history"}
     s, e = h["start"], h["end"]
     fs = max(s, "1999-10-01")
     return {"filter": True, "full": "Selected period", "fy": "Selected period, FY2000 onward", "fy_short": f"{fs[:4]}+",
-            "full_long": f"Bank: loans approved {s} to {e} (analysis horizon {h['label']}), as on each lender's "
+            "full_long": f"Bank: loans {v} {s} to {e} (analysis horizon {h['label']}), as on each lender's "
                          f"dashboard for the same horizon.",
-            "fy_long": f"Bank: loans approved {fs} to {e}, the selected period's FY2000-onward part, used in every "
+            "fy_long": f"Bank: loans {v} {fs} to {e}, the selected period's FY2000-onward part, used in every "
                        f"benchmark comparison.",
-            "bench_period": f"loans approved {fs} to {e}", "line": h.get("description") or f"{h['label']}: loans "
-                                                                                          f"approved {s} to {e}"}
+            "bench_period": f"loans {v} {fs} to {e}", "line": h.get("description") or f"{h['label']}: loans "
+                                                                                          f"{v} {s} to {e}"}
 
 
 def _short(v):
@@ -219,7 +220,9 @@ _FIELDS = (
      "Performance is observed through different dates. Cumulative default and loss rates grow with time, so rates "
      "observed to different dates are not comparable."),
     ("Approval window", lambda b: (b["horizon"]["filter"], b["horizon"]["start"], b["horizon"]["end"]),
-     lambda b: (f"{b['horizon']['label']}: approved {b['horizon']['start']} to {b['horizon']['end']}"
+     lambda b: (f"{b['horizon']['label']}: "
+                f"{'first disbursed' if b['horizon'].get('basis') == 'disbursement' else 'approved'} "
+                f"{b['horizon']['start']} to {b['horizon']['end']}"
                 if b["horizon"]["filter"] else b["horizon"]["label"]),
      "The analyses cover loans approved in different periods (different loan cohorts, different ages); their rates "
      "describe different populations. A relative horizon is compared by the dates it resolved to when saved."),

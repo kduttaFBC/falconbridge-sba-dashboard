@@ -37,6 +37,20 @@ RULES = {
 }
 
 
+RULES_CONSOLIDATED = {   # §9.12: the same rules under the consolidated criteria (FirstDisbursementDate basis)
+    "missing_approval_date": "H1 under the consolidated criteria: the window is on FirstDisbursementDate, which every "
+                             "eligible loan has (eligibility requires it), so no loan is excluded for a missing date; a "
+                             "missing ApprovalDate does not affect the selection.",
+    "fy2000_industries": "H2 (D4): the SBA benchmark uses the lender's industries among its loans selected by the "
+                         "analysis criteria (first disbursed in the horizon, loan segment, N/A option); SBA loans are "
+                         "selected by the same criteria.",
+}
+
+
+def rule(name, h):
+    return (RULES_CONSOLIDATED if is_consolidated(h) else RULES)[name]
+
+
 class HorizonError(ValueError):
     """An invalid or unsupported horizon selection: reported to the user, never silently replaced (6A)."""
 
@@ -192,6 +206,15 @@ def is_above(gross, threshold):
 def _gross(row):
     t = (row.get("GrossApproval") or "").strip()
     return float(t) if t else 0.0
+
+
+def verb(h):
+    """Wording of the horizon's date basis (§9.12): 'first disbursed' under the consolidated criteria, else 'approved'."""
+    return "first disbursed" if is_consolidated(h) else "approved"
+
+
+def date_field(h):
+    return "FirstDisbursementDate" if is_consolidated(h) else "ApprovalDate"
 
 
 def criteria_ok(row, h):

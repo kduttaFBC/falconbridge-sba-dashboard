@@ -268,3 +268,64 @@ def test_exact_section_applies_one_na_option_to_lender_and_sba(on):
     assert "N/A and missing NAICS excluded" in out[False]["population"]["lender"]
     assert "N/A and missing NAICS included" in out[True]["population"]["lender"]
     rows = None
+
+
+# ---------------------------------------------------------------- consistency corrections accepted 2026-12-14
+@needs_release
+def test_downloads_and_drilldown_use_the_criteria_population_in_full_history(on):
+    """Full history with a segment / N/A option: the audit download's Loans sheet, the drill-down and the
+    prepayment audit's SBA grid follow the criteria (they had filtered only for a date window)."""
+    import openpyxl
+    sel = GB.resolve(P9, FIN["name"], FIN["state"], FIN["cert"])
+    h = crit(seg="below")
+    rows = HZ.select_disclosed(AN.bank_data(P9, sel)[0]["rows"], h)[0]
+    q = dict(FIN, threshold="350,000", seg="below", na="0")
+    r = client.get("/dashboard/audit.xlsx", params=dict(q, section="prepayment"))
+    assert r.status_code == 200
+    import io
+    wb = openpyxl.load_workbook(io.BytesIO(r.content), read_only=True)
+    it = wb["Loans"].iter_rows(values_only=True)
+    head = next(it)
+    col = next(i for i, x in enumerate(head) if str(x).startswith("In analysis population"))
+    assert sum(1 for x in it if x and x[col] == "Y") == len(rows)    # every eligible loan listed; Y = the selection
+    grid = AN.sba_source(P9, h, "pp", sorted({x[GB.GC.F_SECTOR] for x in rows}))
+    ws = wb["Benchmark_grid"]
+    got = {(a[0], a[1]): a[2] for a in ws.iter_rows(min_row=2, values_only=True) if a and a[0]}
+    name, g = next((n, g) for n, g in grid["industries"].items() if g["orig"])
+    y = max(g["orig"])
+    assert got[(name, y)] == pytest.approx(g["orig"][y])             # the criteria grid, not the whole release
+    years = sorted({int(x["FirstDisbursementDate"][-4:]) if "/" in x["FirstDisbursementDate"]
+                    else int(x["FirstDisbursementDate"][:4]) for x in rows})
+    d = client.get("/dashboard/loans", params=dict(q, dim="year", value=str(years[-1]))).json()
+    assert d["totals"]["loans"] <= len(rows) and all(GB.TA.is_above(x, 350000) is False for x in rows[:50])
+    assert d["totals"]["loans"] == sum(1 for x in rows if (int(x["FirstDisbursementDate"][-4:]) if "/" in
+                                       x["FirstDisbursementDate"] else int(x["FirstDisbursementDate"][:4])) == years[-1])
+    wb = rows = None
+
+
+def test_cre_uses_the_approved_120_months_under_the_criteria(monkeypatch, on):
+    monkeypatch.setattr(settings, "CRE_TERM_MONTHS", 180)
+    monkeypatch.setattr(AN.M, "approved", lambda: True)
+    assert AN.cre_months() == settings.CRE_TERM_APPROVED == 120
+    monkeypatch.setattr(settings, "CONSOLIDATED_CRITERIA", False)
+    assert AN.cre_months() == 180                                     # earlier criteria: the exploratory override
+
+
+@needs_release
+def test_wording_names_the_disbursement_basis(on):
+    q = dict(FIN, threshold="350,000", horizon="10y", seg="total", na="0")
+    t = client.get("/dashboard", params=q).text
+    assert "loans first disbursed 2016-10-01 to 2026-09-30" in t
+    assert "Selected loans and performance years" in t                # horizon vs calendar performance years
+    assert "every approval year" not in t and "Approval dates select" not in t and "<th>Approval years</th>" not in t
+    from webapp import compare as CMP
+    h = crit("10y")
+    assert "first disbursed" in CMP.scope(h)["full_long"] and "approved" in CMP.scope(AN.horizon(P9, "10y"))["full_long"]
+    from bank_workbook_generator import horizon_report as HR
+    rows = dict(HR.info_rows(h, {"excluded": {"lender": {"loans": 0, "orig": 0}, "benchmark": {"loans": 0, "orig": 0}},
+                                 "benchmark": {"industries_in_horizon": 3, "industries_all_history": 4}}, 10, 5))
+    assert "Analysis horizon: disbursement window" in rows and "Analysis horizon: approval window" not in rows
+    assert "first disbursed" in rows["Analysis horizon: SBA benchmark"]
+    from webapp import traceability as TR
+    texts = " ".join(str(v) for e in TR.for_section("headline", True) for v in e.values())
+    assert "ApprovalFiscalYear" not in texts and "first disbursed" in texts
