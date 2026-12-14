@@ -75,7 +75,10 @@
       `<div class="kpi${dim ? " act-click" : ""}"${dim ? ` data-dim="${dim}" data-val="1" tabindex="0" title="Show the loans behind this figure"` : ""}><div class="k-label">${l}</div><div class="k-val">${v}</div><div class="k-sub">${s}</div></div>`).join("");
     bindDrill(root.querySelector("#act-kpis"));
     root.querySelector("#act-pop").textContent = `${C.bank_name}, ${C.bank_state} · SBA FOIA data as of ${A.as_of}`;
-    root.querySelector("#act-basis").innerHTML = (HZ() ? `Population: the lender's eligible SBA 7(a) loans approved ${HZ().start} to ${HZ().end} (selected period), as in the Performance Summary. Approval dates select the period; the years below are calendar years of first disbursement. ` :
+    const CONS = !!(P.criteria && P.criteria.horizon && P.criteria.horizon.basis === "disbursement");   // §9.12 wording
+    root.querySelector("#act-basis").innerHTML = (CONS ? (HZ() ? `Population: the lender's eligible SBA 7(a) loans first disbursed ${HZ().start} to ${HZ().end} (selected period), in the selected loan segment and N/A option, as in the Performance Summary. FirstDisbursementDate selects the period; the years below are calendar years of first disbursement. ` :
+      "Population: the lender's eligible SBA 7(a) loans in the release (all disbursement years), in the selected loan segment and N/A option, as in the Performance Summary. ") :
+      HZ() ? `Population: the lender's eligible SBA 7(a) loans approved ${HZ().start} to ${HZ().end} (selected period), as in the Performance Summary. Approval dates select the period; the years below are calendar years of first disbursement. ` :
       "Population: the lender's eligible SBA 7(a) loans in the release (all approval years), as in the Performance Summary. ") +
       "Original unguaranteed = gross approval − SBA-guaranteed approval at origination; SBA FOIA data contains no current or outstanding balances. " +
       "Default status = LoanStatus CHGOFF or CLSLN." + (A.partial_year ? ` ${A.as_of.slice(0, 4)} is a partial year.` : "") +

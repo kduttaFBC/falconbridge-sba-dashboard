@@ -408,7 +408,7 @@ def resolve_pinned(period, horizon, hstart, hend, hpin="", threshold="", seg="",
         if f"{h['start']}..{h['end']}" != hpin:
             a, b = hpin.split("..")
             raise GB.HZ.HorizonError(
-                f"this analysis covered loans approved {a} to {b}, but '{h['label']}' now resolves to {h['start']} to "
+                f"this analysis covered loans {GB.HZ.verb(h)} {a} to {b}, but '{h['label']}' now resolves to {h['start']} to "
                 f"{h['end']} for this release. It is not shown with a different window; choose the analysis horizon "
                 f"again, or open the saved analysis to see its figures as saved")
     if not settings.CONSOLIDATED_CRITERIA:
@@ -491,6 +491,7 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
                 bench_groups=CMP.bench_groups(columns), bench_measures=CMP.BENCH_MEASURES, small_sample=CMP.SMALL_SAMPLE,
                 primary=CMP.PRIMARY, tab=tab if tab in ("lenders", "benchmark", "trends") else "lenders",
                 measures=CMP.MEASURES, diff_keys=CMP.DIFF_KEYS, any_pre=any_pre, severity_note=AN.IN.SEVERITY_NOTE,
+                pv=GB.HZ.verb(h), cons_on=settings.CONSOLIDATED_CRITERIA,
                 keys=keys, partial_year=partial_year, W=CMP.scope(h), mode=mode, saved_items=saved_items or [],
                 compat=compat, horizon_error=horizon_error, form_h=form_h or {"horizon": "full"},
                 horizon_kinds=[(k, GB.HZ.LABELS[k]) for k in GB.HZ.KINDS],
@@ -549,7 +550,7 @@ def compare(request: Request, period: str = "", threshold: str = "", l: list[str
         payload = AN.compute(period, sel, t, h)
         if payload.get("empty"):                  # no loans in the window: no column (never a column of zeros)
             problems.append({"name": p["name"], "state": p["state"], "key": key, "choices": [],
-                             "error": f"no eligible loan was approved in the selected period ({h['start']} to {h['end']})"})
+                             "error": f"no eligible loan was {GB.HZ.verb(h)} in the selected period ({h['start']} to {h['end']})"})
             continue
         col = CMP.column(payload, period, p["cert"], t, extra)
         col.update(color=CMP.COLORS[len(columns)], _partial_year=payload.get("partial_year"),
@@ -642,7 +643,7 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
         raise HTTPException(400, f"Analysis horizon not valid: {e}. Nothing was saved.")
     payload = AN.saved_payload(AN.compute(period, sel, t, h, provisional=False))   # Stream D: confirmed figures only
     if payload.get("empty"):
-        raise HTTPException(400, f"Not saved: no eligible loan of {sel['bank_name']} was approved in the selected "
+        raise HTTPException(400, f"Not saved: no eligible loan of {sel['bank_name']} was {GB.HZ.verb(h)} in the selected "
                                  f"period ({h['start']} to {h['end']}). Nothing was saved and no workbook was generated.")
     job = submit_job(user, period, sel, cert, loc, t, h)
     selection = {"kind": h["kind"], "start": hstart or None, "end": hend or None} if h["kind"] == "custom" \
@@ -724,7 +725,7 @@ def insight_analysis(request, analysis_id):
     h = SV.basis_of(a)["horizon"]
     if h["filter"]:
         raise HTTPException(409, f"This view is not yet available for an analysis saved with an analysis horizon "
-                                 f"({h['label']}: loans approved {h['start']} to {h['end']}). Its wording and evidence "
+                                 f"({h['label']}: loans {GB.HZ.verb(h)} {h['start']} to {h['end']}). Its wording and evidence "
                                  f"checks are written for Full history and would misdescribe the selected period. Open "
                                  f"the saved analysis dashboard (/analyses/{a['id']}) or its Excel workbook instead.")
     return user, a
@@ -795,7 +796,8 @@ def _loans_json(user, period, sel, dim, value, displayed_activity, context, horz
     if dim not in LA.DIMENSIONS or not value or len(value) > 300:
         raise HTTPException(400, "Unknown drill-down selection.")
     ext, _ = AN.bank_data(period, sel)
-    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz and horz.get("filter") else ext["rows"]
+    rows = (GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz and (horz.get("filter") or GB.HZ.is_consolidated(horz))
+            else ext["rows"])
     sm = AN.status_map()
     shown_as_of = (displayed_activity or {}).get("as_of")
     as_of = date.fromisoformat(shown_as_of) if shown_as_of else GB.S.snapshot_as_of(
@@ -937,7 +939,7 @@ def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state
     w.writerow(["Lender population", res["population"]["lender"]])
     w.writerow(["SBA population", res["population"]["sba"]])
     d = res["sba"]["disclosure"]
-    w.writerow(["SBA loans left out", f"no readable ApprovalDate under the horizon: {d['no_approval_date']['loans']} "
+    w.writerow(["SBA loans left out", f"no readable {GB.HZ.date_field(h)} under the horizon: {d['no_approval_date']['loans']} "
                 f"(${d['no_approval_date']['orig']:,.2f})", f"N/A or missing NAICS: {d['na']['loans']} (${d['na']['orig']:,.2f})"])
     w.writerow([])
     cols = ["Population", "Group type", "Group", "Group loans", "Group original amount", "Age (years)",
@@ -990,7 +992,8 @@ def analysis_prepayment_industries(request: Request, analysis_id: str, year: int
         raise HTTPException(409, "The saved lender identity no longer resolves in this release.")
     horz = SV.basis_of(a)["horizon"]
     ext, _ = AN.bank_data(c["period"], sel)
-    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz.get("filter") else ext["rows"]
+    rows = (GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz.get("filter") or GB.HZ.is_consolidated(horz)
+            else ext["rows"])
     problems, _ = saved_source_problems(a, c["period"], ext, rows)
     if problems:
         raise HTTPException(409, "Other years cannot be shown for this saved analysis: " + "; ".join(problems)
@@ -1081,7 +1084,7 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
                                  "Activity figures to reconcile. The other audit downloads are available.")
     ext, _ = AN.bank_data(period, sel)
     filt = bool(horz and horz.get("filter"))
-    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if filt else ext["rows"]
+    rows = GB.HZ.select_disclosed(ext["rows"], horz)[0] if filt or GB.HZ.is_consolidated(horz) else ext["rows"]
     integrity = None
     if saved is not None:
         problems, note = saved_source_problems(saved, period, ext, rows)
@@ -1111,10 +1114,15 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
         tabs = None
         if section in ("eligibility", "benchmark"):
             labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
-            tabs = GB.B.tables(AN.bench_data(period, threshold, horz if filt else None), labels, as_of.year)
+            cons = GB.HZ.is_consolidated(horz)    # §9.12: the benchmark of the same criteria, Full history included
+            tabs = GB.B.tables(AN.bench_data(period, threshold, horz if (filt or cons) else None), labels, as_of.year)
         release = None
         if section == "prepayment" and (payload.get("prepayment") or {}).get("benchmark"):
-            release = AN.PP.release_grid(GB.periods()[period], progress=lambda *_: None)
+            if GB.HZ.is_consolidated(horz):       # the SBA grid of the same criteria, as on the dashboard
+                with AN._lock:
+                    release = AN.sba_source(period, horz, "pp", sorted({r[GB.GC.F_SECTOR] for r in rows}))
+            else:
+                release = AN.PP.release_grid(GB.periods()[period], progress=lambda *_: None)
         path, st = AX.build(section, payload, ext, rows, as_of, AN.status_map(), horz, threshold, tabs=tabs,
                             source=source, integrity=integrity, release=release)
     finally:

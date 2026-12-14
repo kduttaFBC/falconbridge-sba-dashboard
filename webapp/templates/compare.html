@@ -69,7 +69,7 @@
   {% if not compat.ok %}<p class="warn" id="incompatible"><strong>No figures are placed side by side.</strong> Comparing these analyses
     would be misleading: {{ compat.reasons|join(", ")|lower }} differ{{ "s" if compat.reasons|length == 1 }}. The saved
     analyses are unchanged; nothing is recalculated or adjusted to make them match. Open each one separately, or save
-    new analyses with the same release, approval window, threshold and version.</p>{% endif %}
+    new analyses with the same release, {{ 'date window, analysis criteria' if cons_on else 'approval window' }}, threshold and version.</p>{% endif %}
   <div class="cmp-wrap"><table class="data">
     <thead><tr><th>Basis</th>{% for it in saved_items %}<th><a href="/analyses/{{ it.id }}">{{ it.title }}</a></th>{% endfor %}<th>Same?</th></tr></thead>
     <tbody>{% for r in compat.rows %}<tr{% if not r.same %} class="hl"{% endif %}><th>{{ r.field }}</th>{% for v in r.cells %}<td>{{ v }}</td>{% endfor %}
@@ -184,7 +184,7 @@
   </table>
   </div>
   <p class="fine">&dagger; {{ severity_note }} Est. outstanding figures are original amounts, not current principal.
-    {% if any_pre %}Some lenders have loans approved before FY2000; their differences use loans approved FY2000 onward.{% endif %}
+    {% if any_pre %}Some lenders have loans {{ pv }} before FY2000; their differences use loans {{ pv }} FY2000 onward.{% endif %}
     Each benchmark is FalconBridge's PRELIMINARY industry-matched SBA 7(a) benchmark for that lender alone, so a lender's
     difference is measured only against its own benchmark. Rates are not age-adjusted; see each lender's dashboard for
     portfolio age. Figures are identical to each lender's own dashboard for the same period and threshold.</p>

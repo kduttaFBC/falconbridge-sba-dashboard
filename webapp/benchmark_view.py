@@ -370,6 +370,8 @@ def build(saved, app_data=None):
     m = PR.build(saved, validations=CR.load_records(app_data, saved["id"]))
     return {
         "bank": m["bank"], "as_of_text": m["as_of_text"], "threshold_text": m["threshold_text"],
+        "verb": "first disbursed" if ((saved["payload"]["criteria"].get("horizon") or {}).get("basis")
+                                       == "disbursement") else "approved",
         "analysis_id": saved["id"], "view_version": VIEW_VERSION, "record_id": rid,
         "bank_fy2000": {"value": pct(content["bank_fy2000"]["cum_def"]), "loans": content["bank_fy2000"]["loans"],
                         "numerator": usd(content["bank_fy2000"]["defaulted_orig"]),

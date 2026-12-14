@@ -1,7 +1,8 @@
 """The approved newest-first year presentation (client requirement, 10 December 2026; MASTER_EXECUTION_PLAN §9.10) as
 exact text edits to the 6e99148 baseline. The kill-switch identity tests compare against the baseline WITH these edits
 and nothing else, so any other change to the rendered pages or static assets still fails them. Every edit must apply
-exactly once."""
+exactly once. One further approved text edit is listed with them: the consolidated-criteria wording of
+Lending Activity's population sentence (§9.12), a new branch that leaves the earlier sentence unchanged."""
 from pathlib import Path
 
 HELPER = (
@@ -30,6 +31,11 @@ EDITS = {
         ("      years.map((y) => `<tr><td>", "      years.slice().sort((a, b) => b - a).map((y) => `<tr><td>"),
     ],
     "static/activity.js": [
+        # consolidated selection criteria (client approval 14 December 2026, MASTER_EXECUTION_PLAN §9.12): the
+        # population sentence names the FirstDisbursementDate basis when the criteria are on; the earlier text is kept
+        # as the else branch, so pages without the criteria read exactly as before
+        ('    root.querySelector("#act-basis").innerHTML = (HZ() ? `Population: the lender\'s eligible SBA 7(a) loans approved ${HZ().start} to ${HZ().end} (selected period), as in the Performance Summary. Approval dates select the period; the years below are calendar years of first disbursement. ` :\n      "Population: the lender\'s eligible SBA 7(a) loans in the release (all approval years), as in the Performance Summary. ") +',
+         '    const CONS = !!(P.criteria && P.criteria.horizon && P.criteria.horizon.basis === "disbursement");   // §9.12 wording\n    root.querySelector("#act-basis").innerHTML = (CONS ? (HZ() ? `Population: the lender\'s eligible SBA 7(a) loans first disbursed ${HZ().start} to ${HZ().end} (selected period), in the selected loan segment and N/A option, as in the Performance Summary. FirstDisbursementDate selects the period; the years below are calendar years of first disbursement. ` :\n      "Population: the lender\'s eligible SBA 7(a) loans in the release (all disbursement years), in the selected loan segment and N/A option, as in the Performance Summary. ") :\n      HZ() ? `Population: the lender\'s eligible SBA 7(a) loans approved ${HZ().start} to ${HZ().end} (selected period), as in the Performance Summary. Approval dates select the period; the years below are calendar years of first disbursement. ` :\n      "Population: the lender\'s eligible SBA 7(a) loans in the release (all approval years), as in the Performance Summary. ") +'),
         ("m.period === y && m.loans));\n",
          "m.period === y && m.loans))\n      .slice().sort((a, b) => b - a);                      "
          "// client requirement 2026-12-10: year columns newest first (display only)\n"),

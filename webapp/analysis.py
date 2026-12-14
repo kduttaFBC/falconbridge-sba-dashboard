@@ -315,6 +315,12 @@ def cre_months(provisional=None):
     audit downloads, loan lists: they keep the confirmed payload)."""
     if provisional is False or not M.approved():
         return None
+    if settings.CONSOLIDATED_CRITERIA and settings.CRE_TERM_MONTHS != settings.CRE_TERM_APPROVED:
+        # §9.12: the unapproved 180-month exploratory grouping is built outside the shared criteria (ApprovalDate
+        # window); under the consolidated criteria only the approved 120 months is used (owner, 2026-12-14).
+        log.warning("FBX_CRE_TERM_MONTHS=%s ignored under the consolidated criteria: CRE uses the approved %s months",
+                    settings.CRE_TERM_MONTHS, settings.CRE_TERM_APPROVED)
+        return settings.CRE_TERM_APPROVED
     return settings.CRE_TERM_MONTHS
 
 
@@ -774,7 +780,7 @@ def current_versions():
 
 def empty_payload(period, sel, threshold, h, as_of, ext, excluded=None):
     """No eligible loan of the lender was approved in the horizon: no financial figure is produced (never 0%)."""
-    return {"empty": True, "message": f"No loans of {sel['bank_name']} were approved in the selected period "
+    return {"empty": True, "message": f"No loans of {sel['bank_name']} were {HZ.verb(h)} in the selected period "
                                       f"({h['start']} to {h['end']}).",
             "criteria": {"period": period, "as_of": as_of.isoformat(), "horizon": h, "bank_name": sel["bank_name"],
                          "bank_state": sel["bank_state"], "cert": sel["cert"], "location_ids": sel["location_ids"],

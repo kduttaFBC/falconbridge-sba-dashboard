@@ -546,8 +546,11 @@ def notes_rows(data, as_of, folder, sector_labels, flags, tabs):
         ("head", "Definitions that differ from the lender columns K:W (kept provisionally, not harmonised)", None, None),
         ("row", "Defaulted", "Benchmark: ChargeOffDate present. Lender columns: LoanStatus CHGOFF (Lookup).", ""),
         ("row", "Outstanding", "Benchmark: no PaidInFullDate and no ChargeOffDate. Lender columns: LoanStatus EXEMPT.", ""),
-        ("row", "Approval years", f"Benchmark: FY{C.BENCHMARK_FIRST_FY} onward. Lender columns: all approval years "
-         "in the release.", ""),
+        (("row", "Disbursement years", "Benchmark: first disbursed on or after 1999-10-01 (FY2000 onward), within the "
+          "analysis horizon. Lender columns: the lender's loans selected by the same criteria (see Population).", "")
+         if data.get("population_rule") else
+         ("row", "Approval years", f"Benchmark: FY{C.BENCHMARK_FIRST_FY} onward. Lender columns: all approval years "
+          "in the release.", "")),
         ("row", "Loans where the definitions disagree (whole benchmark population)",
          "; ".join(f"{k}: {v:,}" for k, v in gaps.items()) or "none", ""),
         ("head", "Cells flagged for analyst review (template formulas kept unchanged; not validated economic measures)",
