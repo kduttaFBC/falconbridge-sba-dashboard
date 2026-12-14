@@ -224,8 +224,8 @@ _FIELDS = (
      "The analyses cover loans approved in different periods (different loan cohorts, different ages); their rates "
      "describe different populations. A relative horizon is compared by the dates it resolved to when saved."),
     ("Analysis criteria (date basis, loan segment, N/A industry)",
-     lambda b: (b["horizon"].get("basis", "approval"), b["horizon"].get("segment", "total"),
-                b["horizon"].get("include_na")),
+     lambda b: ((b["horizon"]["basis"], b["horizon"]["segment"], b["horizon"]["include_na"])
+                if b["horizon"].get("basis") == "disbursement" else ("approval",)),     # earlier criteria: explicit
      lambda b: (f"FirstDisbursementDate; {b['horizon'].get('segment', 'total')}; N/A "
                 f"{'included' if b['horizon'].get('include_na') else 'excluded'}"
                 if b["horizon"].get("basis") == "disbursement" else "ApprovalDate horizon (earlier criteria)"),

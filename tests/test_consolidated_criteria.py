@@ -218,6 +218,10 @@ def test_saved_analysis_keeps_its_criteria_and_old_ones_stay_frozen():
     assert HZ.key(new) == ("full", "fd", "below", 350000, True)
     from webapp import compare as CMP
     assert any(k[0].startswith("Analysis criteria") for k in CMP._FIELDS)      # saved analyses compared on criteria
+    f = next(k for k in CMP._FIELDS if k[0].startswith("Analysis criteria"))
+    assert f[1]({"horizon": old}) == ("approval",)                          # earlier analyses stay comparable
+    assert f[1]({"horizon": new}) == ("disbursement", "below", True)
+    assert f[1]({"horizon": new}) != f[1]({"horizon": HZ.consolidate(dict(old), 350000, "below", False)})
 
 
 @needs_release
