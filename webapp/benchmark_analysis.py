@@ -166,14 +166,15 @@ def section(grid, lender_industries, s, horizon_filtered=False, na_excluded=Fals
     return out
 
 
-def build(folder, lender_industries, horizon_filtered=False, environ=None, na_excluded=False, q4=False):
-    """Section for a release folder: the grid from its release cache (never built per request once cached)."""
+def build(folder, lender_industries, horizon_filtered=False, environ=None, na_excluded=False, q4=False, grid=None):
+    """Section for a release folder: the grid from its release cache (never built per request once cached), or the
+    given grid (consolidated criteria: the selected SBA loans, sba_sources.bsp_grid)."""
     try:
         s = effective_settings(environ)
     except (SettingsError, LA.SettingsError) as e:
         return {"provisional": True, "approved": False, "label": M.EXPLORATORY_LABEL,
                 "error": f"Settings refused: {e}"}
-    g = BSP.release_grid(folder, progress=lambda *_: None)
+    g = grid if grid is not None else BSP.release_grid(folder, progress=lambda *_: None)
     return section(g, lender_industries, s, horizon_filtered, na_excluded, q4)
 
 

@@ -106,8 +106,12 @@ def select(rows, h):
 def select_disclosed(rows, h):
     """(cohort, excluded) for a horizon. Approved H1: under a date-filtered horizon a loan with a missing or unreadable
     ApprovalDate cannot be placed and is EXCLUDED from the cohort - never inferred or corrected - and disclosed as
-    excluded = {"loans", "orig"}. Full history keeps every record (excluded = 0)."""
+    excluded = {"loans", "orig"}. Full history keeps every record (excluded = 0).
+    Consolidated criteria (h["basis"] == "disbursement", client approval 2026-12-14): the cohort is the loans meeting
+    every criterion (criteria_ok); excluded = 0 (every eligible loan has a FirstDisbursementDate)."""
     none = {"loans": 0, "orig": 0.0}
+    if is_consolidated(h):
+        return [r for r in rows if criteria_ok(r, h)], none
     if not h["filter"]:
         return list(rows), none
     s, e = date.fromisoformat(h["start"]), date.fromisoformat(h["end"])
@@ -131,7 +135,87 @@ def ordinal_window(h):
 
 
 def key(h):
-    return (h["kind"], h["start"], h["end"]) if h["filter"] else ("full",)
+    k = (h["kind"], h["start"], h["end"]) if h["filter"] else ("full",)
+    if is_consolidated(h):
+        k += ("fd", h["segment"], h["threshold"], h["include_na"])
+    return k
+
+
+# ---------------------------------------------------------------- consolidated selection criteria (2026-12-14)
+# Client approval recorded in MASTER_EXECUTION_PLAN §9.12: one set of criteria for every lender and SBA calculation.
+#   date basis   the horizon window selects by FirstDisbursementDate (start and end inclusive), presets included;
+#   FY2000 floor the benchmark population and the comparison ("FY2000 onward") blocks: FirstDisbursementDate on or
+#                after FY2000_START (1 October 1999) instead of ApprovalFiscalYear >= 2000;
+#   segment      "total", "above" (Standard: GrossApproval rounded to whole dollars > threshold, benchmark.above) or
+#                "below" (Small: the rest); the threshold definition is unchanged;
+#   include_na   False: loans whose NaicsDescription is blank or "N/A" are left out of lender and SBA populations.
+# A horizon dict carries these as basis / segment / threshold / include_na; without basis it is the earlier
+# (ApprovalDate) horizon, unchanged - saved analyses and the confirmed reproduction keep it.
+SEGMENTS = ("total", "above", "below")
+SEGMENT_LABELS = {"total": "Total", "above": "Standard", "below": "Small"}
+
+
+def is_consolidated(h):
+    return bool(h) and h.get("basis") == "disbursement"
+
+
+def consolidate(h, threshold, segment="total", include_na=False):
+    """The horizon h as consolidated criteria (a new dict; h is not changed)."""
+    if segment not in SEGMENTS:
+        raise HorizonError(f"Unknown loan segment '{segment}': choose total, above (Standard) or below (Small).")
+    s = h["start"] if h["filter"] else None
+    out = dict(h, basis="disbursement", segment=segment, threshold=int(threshold), include_na=bool(include_na))
+    out["description"] = (f"{LABELS[h['kind']]}: loans first disbursed {s or 'since the first record'} to {h['end']}; "
+                          f"performance observed through {h['as_of']}")
+    return out
+
+
+def disbursement_date(row):
+    t = (row.get("FirstDisbursementDate") or "").strip()
+    if not t:
+        return None
+    try:
+        return parse_date(t)
+    except (ValueError, TypeError, IndexError):
+        return None
+
+
+def is_na_industry(name):
+    return name is None or not str(name).strip() or str(name).strip() == C.NA_SECTOR
+
+
+def is_above(gross, threshold):
+    """benchmark.above: GrossApproval rounded to whole dollars (Python round) greater than the threshold."""
+    return round(gross or 0) > threshold
+
+
+def _gross(row):
+    t = (row.get("GrossApproval") or "").strip()
+    return float(t) if t else 0.0
+
+
+def criteria_ok(row, h):
+    """A lender row meets the consolidated criteria h (window on FirstDisbursementDate, segment, N/A)."""
+    if h["filter"]:
+        d = disbursement_date(row)
+        if d is None or not (h["start"] <= d.isoformat() <= h["end"]):
+            return False
+    seg = h["segment"]
+    if seg != "total" and is_above(_gross(row), h["threshold"]) != (seg == "above"):
+        return False
+    if not h["include_na"] and is_na_industry(row.get("NaicsDescription")):
+        return False
+    return True
+
+
+def in_floor(row, h=None):
+    """The comparison ("FY2000 onward") population: consolidated criteria -> FirstDisbursementDate on or after
+    1 October 1999; otherwise ApprovalFiscalYear >= 2000 (the earlier rule)."""
+    if is_consolidated(h):
+        d = disbursement_date(row)
+        return d is not None and d >= FY2000_START
+    v = (row.get("ApprovalFiscalYear") or "").strip()
+    return bool(v) and float(v) >= C.BENCHMARK_FIRST_FY
 
 
 FULL_KEY = ("full",)

@@ -37,7 +37,7 @@ def generate_job(p, job_dir, log):
     if hsel["kind"] != "full":
         inputs += f"; horizon={hsel['kind']}" + (f" {hsel['start']}..{hsel['end']}" if hsel["kind"] == "custom" else "")
     out, info = GB.generate(p["period"], sel, job_dir, inputs, log, threshold=threshold,
-                            horizon={k: hsel.get(k) for k in ("kind", "start", "end")})
+                            horizon={k: hsel.get(k) for k in ("kind", "start", "end", "criteria") if k in hsel or k != "criteria"})
     checks, gi, n_val, sha = GB.post_checks(out)
     wb_t, n_ta, titles = gi.pop("_threshold"), gi.pop("_threshold_checks"), gi.pop("_titles")
     hs_ = gi.pop("_horizon_sheet")
@@ -75,6 +75,11 @@ def horizon_mismatch(requested, hz, gi, sheet):
     exp = requested.get("resolved")
     if exp and (hz["start"], hz["end"], hz["as_of"]) != (exp.get("start"), exp["end"], exp["as_of"]) and hz["filter"]:
         out.append(f"window {hz['start']}..{hz['end']} instead of {exp.get('start')}..{exp['end']}")
+    want = requested.get("criteria")                 # §9.12: the workbook applies exactly the requested criteria
+    got = ({"threshold": hz["threshold"], "segment": hz["segment"], "include_na": hz["include_na"]}
+           if hz.get("basis") == "disbursement" else None)
+    if want != got:
+        out.append(f"criteria {got} instead of {want}")
     if gi.get("Analysis horizon: kind") != requested["kind"]:
         out.append(f"Generation_Info kind {gi.get('Analysis horizon: kind')!r}")
     if hz["filter"]:

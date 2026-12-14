@@ -201,14 +201,18 @@ def resolve_horizon(horizon, as_of, rel):
     h = horizon or {}
     earliest = rel.get("earliest_approval")
     try:
-        return HZ.resolve(h.get("kind") or "full", as_of, h.get("start") or None, h.get("end") or None,
-                          earliest=date.fromisoformat(earliest) if earliest else None)
+        r = HZ.resolve(h.get("kind") or "full", as_of, h.get("start") or None, h.get("end") or None,
+                       earliest=date.fromisoformat(earliest) if earliest else None)
+        c = h.get("criteria")                  # consolidated criteria (MASTER_EXECUTION_PLAN §9.12)
+        return HZ.consolidate(r, c["threshold"], c["segment"], c["include_na"]) if c else r
     except HZ.HorizonError as e:
         raise SystemExit(f"Not generated: {e}") from None
 
 
 def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=False, log=print, inputs="interactive",
-             threshold=None, horizon=None):
+             threshold=None, horizon=None, benchmark_data=None):
+    """benchmark_data(h, threshold) -> benchmark.aggregate's data for consolidated criteria (horizon "criteria" given;
+    MASTER_EXECUTION_PLAN §9.12): the web application passes its release loan-table source. None: benchmark.aggregate."""
     t0 = time.time()
     threshold = C.BENCHMARK_STANDARD_MIN if threshold is None else int(threshold)
     if threshold < 0:
@@ -232,12 +236,12 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     # Step 6: the analysis horizon - one approval-date cohort for every sheet, check and benchmark comparison
     horz = resolve_horizon(horizon, as_of, rel)
     rows, h1 = HZ.select_disclosed(rows_all, horz)
-    if horz["filter"]:
+    if horz["filter"] or HZ.is_consolidated(horz):
         log(f"Analysis horizon: {horz['description']} - {len(rows):,} of {len(rows_all):,} eligible loans"
             + (f"; {h1['loans']} without a readable ApprovalDate excluded (H1)" if h1["loans"] else ""))
         if not rows:
-            raise SystemExit(f"Not generated: no eligible loan of '{bank_name}, {bank_state}' was approved in the "
-                             f"selected period ({horz['start']} to {horz['end']}). An empty population has no figures "
+            raise SystemExit(f"Not generated: no eligible loan of '{bank_name}, {bank_state}' meets the analysis "
+                             f"criteria ({horz['description']}). An empty population has no figures "
                              "(never 0%), so no workbook is produced; Full history is not substituted.")
         lists = S.build_lists(rows)
     for name, *_ in lists["sectors"] + lists["subprograms"]:
@@ -270,13 +274,22 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
     tsfx = "" if default_t else f"_GT{threshold}"
     hsfx = "" if not horz["filter"] else HZ_SUFFIX.get(horz["kind"]) or \
         f"_HZ{horz['start'].replace('-', '')}-{horz['end'].replace('-', '')}"
-    out = output_dir / f"{safe_filename(bank_name)}_{bank_state}{suffix}_{as_of:%Y%m%d}{tsfx}{hsfx}.xlsx"
+    csfx = ""                                              # consolidated criteria (§9.12): segment and N/A option
+    if HZ.is_consolidated(horz):
+        csfx = {"total": "", "above": "_Standard", "below": "_Small"}[horz["segment"]] + ("_InclNA" if horz["include_na"]
+                                                                                           else "")
+    out = output_dir / f"{safe_filename(bank_name)}_{bank_state}{suffix}_{as_of:%Y%m%d}{tsfx}{hsfx}{csfx}.xlsx"
     if out.exists() and not overwrite:
         raise SystemExit(f"{out} already exists. Move it, or re-run with --overwrite to replace it.")
 
     dq_section = data_quality_section(folder, as_of, selection, rows_all, log, horizon=horz, selected_rows=rows, rel=rel)
     log("Industry-matched SBA benchmark (PRELIMINARY)...")
-    bdata = B.aggregate(folder, progress=log, threshold=threshold, window=HZ.ordinal_window(horz))
+    if HZ.is_consolidated(horz):
+        if benchmark_data is None:
+            raise SystemExit("Not generated: consolidated criteria need the release loan-table benchmark source.")
+        bdata = benchmark_data(horz, threshold)
+    else:
+        bdata = B.aggregate(folder, progress=log, threshold=threshold, window=HZ.ordinal_window(horz))
     S.snapshot_as_of(bdata["as_of_values"], as_of)          # every benchmark loan carries the selected AsOfDate
     sector_labels = [s[0] for s in lists["sectors"]] + ([C.NA_SECTOR] if na else [])
     tabs = B.tables(bdata, sector_labels, as_of.year)

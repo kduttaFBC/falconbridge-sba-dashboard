@@ -22,6 +22,8 @@ from . import insights as IN
 from . import lending_activity as LA
 from . import loan_age_exact as EX
 from . import prepayment as PP
+from . import population as POP
+from . import sba_sources as SS
 from . import source_notes as SN
 from . import static_pool as SP
 
@@ -218,8 +220,43 @@ def _bank_extract_pair(period, sel):
     return _Held(ext), _Held(lists)
 
 
+def criteria(h, threshold, segment="total", include_na=False):
+    """The analysis horizon h as the consolidated criteria (client approval 2026-12-14, MASTER_EXECUTION_PLAN §9.12)
+    when settings.CONSOLIDATED_CRITERIA is on; otherwise h itself (the earlier ApprovalDate horizon)."""
+    if not settings.CONSOLIDATED_CRITERIA or h is None:
+        return h
+    return HZ.consolidate(h, threshold, segment or "total", include_na)
+
+
+def sba_selection(period, h, floor=False):
+    """(release table, selected indices, disclosure) of the SBA loans meeting the criteria h (population.py)."""
+    t = POP.release_table(GB.periods()[period], progress=lambda *_: None)
+    idx, dis = POP.select_criteria(t, h, floor=floor)
+    return t, idx, dis
+
+
+_sba_cache = OrderedDict()
+SBA_CACHE = 2
+
+
+def sba_source(period, h, kind):
+    """One SBA source (bench / pp / bsp) for consolidated criteria h, from the release loan table (sba_sources.py).
+    Bounded cache; built under the caller's lock."""
+    def make():
+        if kind == "bench":
+            t, idx, _ = sba_selection(period, h, floor=True)
+            return SS.bench_data(t, idx, h["threshold"], files=[p.name for p in S.source_files(GB.periods()[period])],
+                                 window_note=[h["start"], h["end"]] if h["filter"] else None)
+        t, idx, _ = sba_selection(period, h)
+        return SS.pp_release(t, idx) if kind == "pp" else SS.bsp_grid(t, idx)
+    return _lru(_sba_cache, (period, kind) + HZ.key(h), make, SBA_CACHE)
+
+
 def bench_data(period, threshold, h=None):
-    """Benchmark grouping at a threshold; with a filtering horizon, only SBA loans approved in its window (Step 4)."""
+    """Benchmark grouping at a threshold; with a filtering horizon, only SBA loans approved in its window (Step 4).
+    Consolidated criteria: the SBA loans meeting them, from the release loan table (sba_sources.bench_data)."""
+    if HZ.is_consolidated(h):
+        return sba_source(period, h, "bench")
     folder = GB.periods()[period]
     window = HZ.ordinal_window(h) if h else None
 
@@ -313,11 +350,15 @@ def compute(period, sel, threshold, h=None, provisional=None, exact=None):
                 p = dict(base, cre_error=f"{type(e).__name__}: {e}")
         else:
             p = dict(base)
-        cfg = NX.effective_settings()          # decision 1: SBA industry comparisons without N/A / missing NAICS
-        na = cfg["benchmark_industry_match"] == "exclude_na"
-        labels = NX.benchmark_industries([r["name"] for r in base["bank"]["full"]["total"]["industry"]], cfg)
         q4 = M.pending()
-        p[BA.PAYLOAD_KEY] = _lru(_bsp_cache, (period, tuple(labels), bool(h.get("filter")), na, q4,
+        if HZ.is_consolidated(h):              # §9.12: the lender's industries under the same criteria (N/A per h)
+            labels = [r["name"] for r in base["bank"]["full"]["total"]["industry"]]
+            na = not h["include_na"]
+        else:
+            cfg = NX.effective_settings()      # decision 1: SBA industry comparisons without N/A / missing NAICS
+            na = cfg["benchmark_industry_match"] == "exclude_na"
+            labels = NX.benchmark_industries([r["name"] for r in base["bank"]["full"]["total"]["industry"]], cfg)
+        p[BA.PAYLOAD_KEY] = _lru(_bsp_cache, (period, tuple(labels), HZ.key(h), na, q4,
                                               json.dumps(_bsp_settings_key(), sort_keys=True, default=str)),
                                  lambda: benchmark_static_pool(period, labels, h, na, q4), BSP_CACHE)
         mode, inc = exact or ("matched", False)
@@ -350,6 +391,8 @@ def exact_section(period, sel, threshold, h, mode="matched", include_na=False):
     """The exact loan-age section of one live dashboard, on request (the card's fetch): the confirmed payload comes from
     compute()'s cache under _lock; the section itself is calculated outside _lock, one at a time (_exact_gate), and
     the last EXACT_CACHE sections are kept. Same calculation as before (exact_loan_age)."""
+    if HZ.is_consolidated(h):            # §9.12: the N/A option of the analysis criteria
+        include_na = h["include_na"]
     base = compute(period, sel, threshold, h, provisional=False)
     if base.get("empty"):
         return {"label": EX.LABEL, "error": "No eligible loans for this lender in the analysis horizon."}
@@ -362,6 +405,8 @@ def exact_section(period, sel, threshold, h, mode="matched", include_na=False):
 def exact_tables(period, sel, horz, mode="matched", include_na=False):
     """Every exact loan-age table for the CSV download: lender total, vintages and industries (the workbook's tables)
     and the SBA total of the selection, computed on request (not cached)."""
+    if HZ.is_consolidated(horz):            # §9.12: the N/A option of the analysis criteria
+        include_na = horz["include_na"]
     with _exact_gate:                     # lock order: _exact_gate, then the lender's records (never the reverse)
         ext, _ = bank_data(period, sel)
         rows = HZ.select_disclosed(ext["rows"], horz)[0]
@@ -397,14 +442,16 @@ def _compute(period, sel, threshold, horz):
     rows, excluded = HZ.select_disclosed(rows_all, horz)   # approval-date cohort (Full history: every row, unchanged)
     if not rows:
         return empty_payload(period, sel, threshold, horz, as_of, ext, excluded)
-    lists = S.build_lists(rows) if horz["filter"] else lists_all
+    cons = HZ.is_consolidated(horz)
+    floor = (lambda r: HZ.in_floor(r, horz)) if cons else None
+    lists = S.build_lists(rows) if (horz["filter"] or cons) else lists_all
     bdata = bench_data(period, threshold, horz)
     sector_labels = [s[0] for s in lists["sectors"]] + ([C.NA_SECTOR] if lists["na"] else [])
     subprograms = [s[0] for s in lists["subprograms"]]
     # F4: vintage years run through the reporting year; loans disbursed after the AsOfDate are Date exceptions
     valid_v = [y for y in lists["vintages"] if y <= as_of.year]
     years = list(range(min([1991] + valid_v), max(2026, as_of.year) + 1))
-    res = TA.compute(rows, status_map(), as_of, threshold, years, sector_labels, subprograms)
+    res = TA.compute(rows, status_map(), as_of, threshold, years, sector_labels, subprograms, floor=floor)
     tabs = B.tables(bdata, sector_labels, as_of.year)
     bench = TA.benchmark_view(tabs, sector_labels, as_of.year)
     blocks = res["blocks"]
@@ -580,7 +627,8 @@ def _extend_cre(base, period, sel, threshold, horz, months):
     years = [r["year"] for r in tot["vintage"]]
     sector_labels = [r["name"] for r in tot["industry"]]
     subprograms = [r["name"] for r in tot["subprogram"]]
-    res = TA.compute_term(rows, status_map(), as_of, months, years, sector_labels, subprograms)
+    res = TA.compute_term(rows, status_map(), as_of, months, years, sector_labels, subprograms,
+                          floor=(lambda r: HZ.in_floor(r, horz)) if HZ.is_consolidated(horz) else None)
     labels, naics = template_text()["labels"], {r["name"]: r["naics"] for r in tot["industry"]}
     names = cre_names(months)
     chg, status = _chg_status(res)
@@ -659,6 +707,8 @@ def prepayment(period, rows, as_of, horz):
     in the lender's industries). The benchmark has no approval-date dimension, so it is shown for Full history only;
     under an analysis horizon the lender cohort is shown alone (applying the horizon to this benchmark is open
     decision U-7)."""
+    if HZ.is_consolidated(horz):           # the SBA loans meeting the same criteria (horizon applied: §9.12)
+        return PP.panel(rows, as_of, sba_source(period, horz, "pp"))
     if horz.get("filter"):
         return PP.panel(rows, as_of, None, benchmark_note="The industry-matched SBA benchmark for prepayments and "
                         "liquidations is shown for Full history only.")
@@ -672,6 +722,9 @@ def benchmark_static_pool(period, industries, horz, na_excluded=False, q4=False)
     shown for Full history only, with a note (as the prepayment benchmark, U-7). A failure is reported in the section,
     never hidden."""
     try:
+        if HZ.is_consolidated(horz):           # §9.12: the SBA loans meeting the analysis criteria (horizon applied)
+            return BA.build(GB.periods()[period], industries, na_excluded=na_excluded, q4=q4,
+                            grid=sba_source(period, horz, "bsp"))
         return BA.build(GB.periods()[period], industries, horizon_filtered=bool(horz.get("filter")),
                         na_excluded=na_excluded, q4=q4)
     except Exception as e:                                     # noqa: BLE001 - shown on the panel
@@ -685,8 +738,13 @@ def prepayment_industry_year(period, sel, horz, year, as_of=None):
     ext, lists_all = bank_data(period, sel)
     as_of = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
     horz = horz or horizon(period)
-    rows = HZ.select_disclosed(ext["rows"], horz)[0] if horz.get("filter") else ext["rows"]
-    release = None if horz.get("filter") else PP.release_grid(GB.periods()[period], progress=lambda *_: None)
+    cons = HZ.is_consolidated(horz)
+    rows = HZ.select_disclosed(ext["rows"], horz)[0] if (horz.get("filter") or cons) else ext["rows"]
+    if cons:
+        with _lock:
+            release = sba_source(period, horz, "pp")
+    else:
+        release = None if horz.get("filter") else PP.release_grid(GB.periods()[period], progress=lambda *_: None)
     return PP.industry_year(rows, as_of, year, release)
 
 

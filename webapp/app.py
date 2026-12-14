@@ -177,6 +177,8 @@ def _job_guard(job, log):
     hz = p.get("horizon") or {"kind": "full"}
     h = ({"filter": True, "start": hz["resolved"]["start"], "end": hz["resolved"]["end"]}
          if hz.get("kind", "full") != "full" else {"filter": False})
+    if hz.get("criteria"):                       # §9.12: the same criteria as the job's workbook
+        h.update(basis="disbursement", **hz["criteria"])
     try:
         sel = GB.resolve(p["period"], p["bank_name"], p["bank_state"], p.get("cert") or None, p.get("location_ids") or None)
     except GB.SelectionError:
@@ -328,7 +330,7 @@ def confirm(request: Request, period: str, name: str, state: str, cert: str = ""
 @app.post("/jobs")
 def create_job(request: Request, token: str = Form(""), period: str = Form(...), name: str = Form(...),
                state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]), threshold: str = Form(""),
-               horizon: str = Form(""), hstart: str = Form(""), hend: str = Form(""), hpin: str = Form("")):
+               horizon: str = Form(""), hstart: str = Form(""), hend: str = Form(""), hpin: str = Form(""), seg: str = Form(""), na: str = Form("")):
     user = current_user(request)
     check_form(request, token)
     valid_period(period)
@@ -340,7 +342,7 @@ def create_job(request: Request, token: str = Form(""), period: str = Form(...),
     except GB.SelectionError as e:
         raise HTTPException(400, f"Lender identity is ambiguous: {e}")
     try:                                         # Step 6: an invalid horizon is refused, never replaced by Full history
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
     r = generation_guard(period, sel, h)          # rc1 memory guard: refused before any generation starts
@@ -356,11 +358,13 @@ def create_job(request: Request, token: str = Form(""), period: str = Form(...),
 def job_horizon(h):
     """The horizon recorded with a job: the selection the generator resolves again, plus the window the server
     resolved now; the worker refuses to deliver a workbook whose horizon differs from either."""
+    crit = ({"criteria": {"threshold": h["threshold"], "segment": h["segment"], "include_na": h["include_na"]}}
+            if GB.HZ.is_consolidated(h) else {})     # §9.12: the generator applies the same criteria
     if not h or not h["filter"]:
-        return {"kind": "full"}
+        return {"kind": "full", **crit}
     return {"kind": h["kind"], "start": h["start"] if h["kind"] == "custom" else None,
             "end": h["end"] if h["kind"] == "custom" else None, "label": h["label"],
-            "resolved": {"start": h["start"], "end": h["end"], "as_of": h["as_of"]}}
+            "resolved": {"start": h["start"], "end": h["end"], "as_of": h["as_of"]}, **crit}
 
 
 def submit_job(user, period, sel, cert, loc, threshold, h=None):
@@ -389,10 +393,12 @@ def _criteria_query(period, name, state, cert, loc, threshold, h=None):
             q += [("hstart", h["start"]), ("hend", h["end"])]
         else:
             q.append(("hpin", f"{h['start']}..{h['end']}"))
+    if GB.HZ.is_consolidated(h):                             # §9.12: every link and request carries the criteria
+        q += [("seg", h["segment"]), ("na", "1" if h["include_na"] else "0")]
     return urlencode(q)
 
 
-def resolve_pinned(period, horizon, hstart, hend, hpin=""):
+def resolve_pinned(period, horizon, hstart, hend, hpin="", threshold="", seg="", na=""):
     """The resolved horizon; with hpin (the window a saved analysis or the page on screen resolved to) the resolution
     must give exactly those dates, otherwise HorizonError - the window is never moved silently."""
     h = AN.horizon(period, horizon or "full", hstart or None, hend or None)
@@ -405,7 +411,12 @@ def resolve_pinned(period, horizon, hstart, hend, hpin=""):
                 f"this analysis covered loans approved {a} to {b}, but '{h['label']}' now resolves to {h['start']} to "
                 f"{h['end']} for this release. It is not shown with a different window; choose the analysis horizon "
                 f"again, or open the saved analysis to see its figures as saved")
-    return h
+    if not settings.CONSOLIDATED_CRITERIA:
+        return h
+    t, terr = AN.parse_threshold(threshold)                  # §9.12: segment and N/A option of the analysis
+    if (na or "0") not in ("0", "1"):
+        raise GB.HZ.HorizonError("the N/A industry option must be 0 (excluded) or 1 (included)")
+    return AN.criteria(h, GB.GC.BENCHMARK_STANDARD_MIN if terr else t, seg or "total", na == "1")
 
 
 def with_loan_age(payload):
@@ -421,7 +432,7 @@ def with_loan_age(payload):
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, period: str, name: str, state: str, cert: str = "",
               loc: list[str] = Query(default=[]), threshold: str = "", view: str = "both", tab: str = "overview",
-              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = "", la_ind: str = "", la_na: str = ""):
+              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = "", seg: str = "", na: str = "", la_ind: str = "", la_na: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
@@ -441,14 +452,16 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     # Step 5: the analysis horizon. An invalid selection is rejected with its reason and no figures; it never falls
     # back to Full history (6A). Step 7: a pinned window (hpin) must resolve to exactly the same dates.
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
         herr = None
     except GB.HZ.HorizonError as e:
         h, herr = None, str(e)
     if h and h["filter"] and h["kind"] != "custom":
         form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
+    if h and GB.HZ.is_consolidated(h):                       # §9.12: every form of the page carries the criteria
+        form.update(seg=h["segment"], na="1" if h["include_na"] else "0")
     payload = with_loan_age(AN.compute(period, sel, t, h, exact=exact)) if h else AN.criteria_only(period, sel, t, herr)
-    if M.approved() and h:          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
+    if M.approved() and h and not GB.HZ.is_consolidated(h):          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
     payload = ICPR.display_payload(payload)            # R-17: display copy, after every other display transform
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
@@ -457,7 +470,8 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     return page(request, "dashboard.html", payload=payload, data=json.dumps(page_data(payload), default=str),
                 view=view if view in VIEWS else "both", tab=tab, threshold_error=terr, saved=None,
                 horizon_error=herr, horizon_kinds=[(k, GB.HZ.LABELS[k]) for k in GB.HZ.KINDS],
-                form=form, query=_criteria_query(period, name, state, cert, loc, t, h))
+                form=form, query=_criteria_query(period, name, state, cert, loc, t, h),
+                crit=h if h and GB.HZ.is_consolidated(h) else None, segments=GB.HZ.SEGMENT_LABELS)
 
 
 CHIPS = ((150000, "$150K"), (350000, "$350K"), (500000, "$500K"), (1000000, "$1M"), (1250000, "$1.25M"))
@@ -485,12 +499,12 @@ def _compare_page(request, *, period, periods, t, terr, columns, problems, too_m
                                        "partial_year": partial_year, "recent_from": recent_from,
                                        "small_sample": CMP.SMALL_SAMPLE}),
                 chips=CHIPS, cre_all=bool(columns) and all(c.get("provisional_cre") for c in columns),
-                na_note=M.BENCHMARK_NA_NOTE if M.approved() and columns else None, **extra)
+                na_note=M.BENCHMARK_NA_NOTE if M.approved() and columns and not GB.HZ.is_consolidated(h) else None, **extra)
 
 
 @app.get("/compare", response_class=HTMLResponse)
 def compare(request: Request, period: str = "", threshold: str = "", l: list[str] = Query(default=[]),
-            tab: str = "lenders", horizon: str = "", hstart: str = "", hend: str = "", hpin: str = ""):
+            tab: str = "lenders", horizon: str = "", hstart: str = "", hend: str = "", hpin: str = "", seg: str = "", na: str = ""):
     """Several lenders side by side: each column is that lender's own dashboard payload (AN.compute, same cache), with
     its own industry-matched SBA benchmark. Nothing is aggregated across lenders. Step 7: one analysis horizon,
     resolved once for the release, applies to every column (an invalid one shows no figures, never Full history)."""
@@ -500,9 +514,10 @@ def compare(request: Request, period: str = "", threshold: str = "", l: list[str
     t, terr = AN.parse_threshold(threshold)
     if terr:
         t = GB.GC.BENCHMARK_STANDARD_MIN
-    form_h = {"horizon": horizon or "full", "hstart": hstart, "hend": hend}
+    form_h = {"horizon": horizon or "full", "hstart": hstart, "hend": hend, "seg": seg or "total", "na": na or "0",
+              "criteria": settings.CONSOLIDATED_CRITERIA}
     try:
-        h, herr = resolve_pinned(period, horizon, hstart, hend, hpin), None
+        h, herr = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na), None
     except GB.HZ.HorizonError as e:
         h, herr = None, str(e)
     wanted, seen = [], set()
@@ -516,6 +531,8 @@ def compare(request: Request, period: str = "", threshold: str = "", l: list[str
     columns, problems = [], []
     extra = [("horizon", h["kind"])] + ([("hstart", h["start"]), ("hend", h["end"])] if h["kind"] == "custom" else
                                         [("hpin", f"{h['start']}..{h['end']}")]) if h and h["filter"] else []
+    if h and GB.HZ.is_consolidated(h):           # §9.12: the dashboards linked from the columns use the same criteria
+        extra += [("seg", h["segment"]), ("na", "1" if h["include_na"] else "0")]
     for p in wanted if h else []:
         key = CMP.lender_key(p["state"], p["cert"], p["name"])
         try:
@@ -605,7 +622,7 @@ def compare_saved(request: Request, a: list[str] = Query(default=[]), tab: str =
 def save_analysis(request: Request, token: str = Form(""), period: str = Form(...), name: str = Form(...),
                   state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]),
                   threshold: str = Form(""), view: str = Form("both"), horizon: str = Form(""),
-                  hstart: str = Form(""), hend: str = Form(""), hpin: str = Form("")):
+                  hstart: str = Form(""), hend: str = Form(""), hpin: str = Form(""), seg: str = Form(""), na: str = Form("")):
     """Step 7: saves the analysis under its analysis horizon (Full history when none is selected). The horizon is
     resolved on the server, must match the window shown when one is pinned, and is recorded both as selected and as
     resolved. An invalid or empty selection saves nothing (never Full history instead)."""
@@ -620,7 +637,7 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
     except GB.SelectionError as e:
         raise HTTPException(400, f"Lender identity is ambiguous: {e}")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}. Nothing was saved.")
     payload = AN.saved_payload(AN.compute(period, sel, t, h, provisional=False))   # Stream D: confirmed figures only
@@ -801,7 +818,7 @@ def _loans_json(user, period, sel, dim, value, displayed_activity, context, horz
 @app.get("/dashboard/loans")
 def dashboard_loans(request: Request, period: str, name: str, state: str, dim: str, value: str, cert: str = "",
                     loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "", hstart: str = "",
-                    hend: str = "", hpin: str = ""):
+                    hend: str = "", hpin: str = "", seg: str = "", na: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
@@ -810,7 +827,7 @@ def dashboard_loans(request: Request, period: str, name: str, state: str, dim: s
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
     payload = AN.compute(period, sel, GB.GC.BENCHMARK_STANDARD_MIN if terr else t, h, provisional=False)
@@ -820,7 +837,7 @@ def dashboard_loans(request: Request, period: str, name: str, state: str, dim: s
 @app.get("/dashboard/prepayment/industries")
 def dashboard_prepayment_industries(request: Request, period: str, name: str, state: str, year: int, cert: str = "",
                                     loc: list[str] = Query(default=[]), horizon: str = "", hstart: str = "",
-                                    hend: str = "", hpin: str = ""):
+                                    hend: str = "", hpin: str = "", threshold: str = "", seg: str = "", na: str = ""):
     """Prepayments, By industry: one selected year on request (the page holds only the last complete year)."""
     current_user(request)
     valid_period(period)
@@ -829,7 +846,7 @@ def dashboard_prepayment_industries(request: Request, period: str, name: str, st
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
     try:
@@ -843,7 +860,7 @@ def dashboard_prepayment_industries(request: Request, period: str, name: str, st
 @app.get("/dashboard/exact-loan-age/section")
 def dashboard_exact_loan_age_section(request: Request, period: str, name: str, state: str, cert: str = "",
                                      loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "",
-                                     hstart: str = "", hend: str = "", hpin: str = "", la_ind: str = "", la_na: str = ""):
+                                     hstart: str = "", hend: str = "", hpin: str = "", seg: str = "", na: str = "", la_ind: str = "", la_na: str = ""):
     """Exact loan age: the card's section (lender total and vintages, SBA benchmark total), calculated when the card is
     opened rather than with every dashboard (memory, §9.11). Approved methodology only; no borrower data."""
     current_user(request)
@@ -858,7 +875,7 @@ def dashboard_exact_loan_age_section(request: Request, period: str, name: str, s
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
         mode, inc = AN.exact_options(la_ind, la_na)
     except (GB.HZ.HorizonError, ValueError) as e:
         raise HTTPException(400, str(e))
@@ -868,7 +885,7 @@ def dashboard_exact_loan_age_section(request: Request, period: str, name: str, s
 @app.get("/dashboard/exact-loan-age/industries")
 def dashboard_exact_loan_age_industries(request: Request, period: str, name: str, state: str, m: str = "cum_prepay",
                                         cert: str = "", loc: list[str] = Query(default=[]), horizon: str = "",
-                                        hstart: str = "", hend: str = "", hpin: str = ""):
+                                        hstart: str = "", hend: str = "", hpin: str = "", threshold: str = "", seg: str = "", na: str = ""):
     """Exact loan age, lender By industry: one measure on request (the page holds only the vintages). Approved
     methodology only; no borrower data."""
     current_user(request)
@@ -882,7 +899,7 @@ def dashboard_exact_loan_age_industries(request: Request, period: str, name: str
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
     return {"measure": m, "rows": AN.exact_industries(period, sel, h, m), "source": "Calculated on request from the release"}
@@ -891,7 +908,7 @@ def dashboard_exact_loan_age_industries(request: Request, period: str, name: str
 @app.get("/dashboard/exact-loan-age.csv")
 def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state: str, cert: str = "",
                                  loc: list[str] = Query(default=[]), horizon: str = "", hstart: str = "", hend: str = "",
-                                 hpin: str = "", la_ind: str = "", la_na: str = ""):
+                                 hpin: str = "", threshold: str = "", seg: str = "", na: str = "", la_ind: str = "", la_na: str = ""):
     """Exact loan-age tables (FalconBridge workbook tabs CumPrepay_by_LoanAge / CumChgOff_by_LoanAge) as one CSV: the
     lender's Total, vintage and industry rows and the SBA benchmark total of the selected options, with the counts and
     amounts behind every percentage. Approved methodology only; computed on request; no borrower data."""
@@ -904,7 +921,7 @@ def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
         mode, inc = AN.exact_options(la_ind, la_na)
     except (GB.HZ.HorizonError, ValueError) as e:
         raise HTTPException(400, str(e))
@@ -1113,7 +1130,7 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
 @app.get("/dashboard/audit.xlsx")
 def dashboard_audit(request: Request, period: str, name: str, state: str, section: str, cert: str = "",
                     loc: list[str] = Query(default=[]), threshold: str = "", horizon: str = "", hstart: str = "",
-                    hend: str = "", hpin: str = ""):
+                    hend: str = "", hpin: str = "", seg: str = "", na: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
@@ -1123,7 +1140,7 @@ def dashboard_audit(request: Request, period: str, name: str, state: str, sectio
     except GB.SelectionError:
         raise HTTPException(400, "Lender identity is ambiguous.")
     try:
-        h = resolve_pinned(period, horizon, hstart, hend, hpin)
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         raise HTTPException(400, f"Analysis horizon not valid: {e}")
     payload = AN.compute(period, sel, t, h, provisional=False)       # Stream D: audit downloads unchanged

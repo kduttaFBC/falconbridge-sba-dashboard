@@ -216,17 +216,23 @@ def sba(table, horz, lender_industries, mode="matched", include_na=False):
     """The SBA benchmark under the lender's approval window and the chosen industries."""
     if mode not in MODES:
         raise ValueError(f"industries must be one of {MODES}")
-    window = POP.HZ.ordinal_window(horz) if horz else None
     inds = None if mode == "all" else set(lender_industries)
-    idx, dis = POP.select(table, window, inds, include_na)
+    if POP.HZ.is_consolidated(horz):          # consolidated criteria (§9.12): window, segment and N/A of the analysis
+        idx, dis = POP.select_criteria(table, horz, inds)
+    else:
+        window = POP.HZ.ordinal_window(horz) if horz else None
+        idx, dis = POP.select(table, window, inds, include_na)
     res = aggregate(table, idx, ("total",))
     res["disclosure"] = dis
     return res
 
 
 def describe(horz, mode, include_na, lender_na_loans):
+    verb = "first disbursed" if POP.HZ.is_consolidated(horz) else "approved"
     win = ("every approval year (Full history)" if not (horz and horz.get("filter"))
-           else f"loans approved {horz['start']} to {horz['end']} (the lender's analysis horizon)")
+           else f"loans {verb} {horz['start']} to {horz['end']} (the lender's analysis horizon)")
+    if POP.HZ.is_consolidated(horz) and horz["segment"] != "total":
+        win += f"; {POP.HZ.SEGMENT_LABELS[horz['segment']]} loans only (threshold ${horz['threshold']:,})"
     ind = ("the lender's industries in the analysis horizon" if mode == "matched" else "all industries")
     na = ("N/A and missing NAICS included" if include_na else "N/A and missing NAICS excluded")
     return {"sba": f"All eligible SBA 7(a) loans: {win}; {ind}; {na}.",

@@ -527,8 +527,8 @@ def notes_rows(data, as_of, folder, sector_labels, flags, tabs):
          "the external Orig_v2 file.", "acceptance/benchmark/BENCHMARK_METHODOLOGY.md"),
         ("row", "Source data", f"Public SBA 7(a) FOIA, AsOfDate {as_of:%m/%d/%Y} (every benchmark loan carries this "
          f"AsOfDate), as processed by fix_foia.py; folder {Path(folder).resolve()}", ", ".join(data["files"])),
-        ("row", "Population", f"ApprovalFiscalYear >= {C.BENCHMARK_FIRST_FY}; LoanStatus not CANCLD; "
-         "FirstDisbursementDate present. Vintage = calendar year of FirstDisbursementDate.",
+        ("row", "Population", (data.get("population_rule") or f"ApprovalFiscalYear >= {C.BENCHMARK_FIRST_FY}; LoanStatus "
+         "not CANCLD; FirstDisbursementDate present") + ". Vintage = calendar year of FirstDisbursementDate.",
          f"{n:,} loans, original GrossApproval ${g:,.0f}. Excluded: " + "; ".join(f"{k} {v:,}" for k, v in excl.items())),
         ("row", "Groups", f"Standard: GrossApproval > ${t:,}; Small: the rest. CRE: TermInMonths > "
          f"{C.BENCHMARK_CRE_MIN_TERM} (a term proxy, not collateral data); Non-CRE: the rest.", "" if default else

@@ -24,6 +24,9 @@ os.environ["FBX_TEST_ISOLATION"] = "1"
 # rc1 memory guard: off for functional tests (the test process itself holds many payloads, so its memory says nothing
 # about the hosted server); tests/test_memguard.py switches it on and tests it deliberately.
 os.environ["FBX_MEMORY_LIMIT_MB"] = "0"
+# Consolidated criteria (§9.12): the existing tests verify the earlier criteria; tests/test_consolidated_criteria.py
+# switches it on (monkeypatch settings.CONSOLIDATED_CRITERIA) and tests it deliberately.
+os.environ["FBX_CONSOLIDATED_CRITERIA"] = "0"
 
 
 def operational_dirs():

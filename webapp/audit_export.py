@@ -107,7 +107,7 @@ LOAN_COLS = [
     ("reason", "Exclusion reason (application rule)", None, lambda c, r, e, i: "" if e else r[S.EXCLUSION_FIELD]),
     ("detail", "Reconciliation category", None, lambda c, r, e, i: "Eligible" if e else EL.detail_of(r)),
     ("inh", "In analysis population (eligible and in horizon) (Y/N)", None, lambda c, r, e, i: _yn(i)),
-    ("fy", "Approved FY2000 onward (Y/N)", None, lambda c, r, e, i: _yn(TA.in_fy2000(r))),
+    ("fy", "Approved FY2000 onward (Y/N)", None, lambda c, r, e, i: _yn(GB.HZ.in_floor(r, c.h))),
     ("size", "Size group (GrossApproval rounded > threshold)", None,
      lambda c, r, e, i: "Above" if TA.is_above(r, c.t) else "At or below"),
     ("vint", "Vintage (year of FirstDisbursementDate; after AsOfDate = Date exceptions)", None,
@@ -187,7 +187,9 @@ def write_loans(wb, ctx):
     cols = LOAN_COLS + SECTION_COLS.get(getattr(ctx, "section", None), [])
     for i, (k, *_r) in enumerate(cols):
         ws.column_dimensions[get_column_letter(i + 1)].width = 14
-    ws.append([_cell(ws, h, font=HDR_FONT) for _, h, _, _ in cols])
+    cons = GB.HZ.is_consolidated(ctx.h)          # §9.12: the FY2000-onward population is on FirstDisbursementDate
+    ws.append([_cell(ws, "Disbursed FY2000 onward (from 1999-10-01) (Y/N)" if cons and k == "fy" else h, font=HDR_FONT)
+               for k, h, _, _ in cols])
     for r, e, i in ctx.recs:
         row = []
         for k, _, fmt, fn in cols:
@@ -347,6 +349,9 @@ def write_readme(wb, ctx, section, meta, calc_sheets):
             ("Analysis horizon", (f"{h.get('label', '')}: loans approved {h.get('start')} to {h.get('end')}"
                                   if h.get("filter") else "Full history (every approval year)")),
             ("Size threshold", f"${ctx.t:,} (Standard: GrossApproval rounded to whole dollars > threshold)"),
+            *([("Analysis criteria", h.get("description", "") + f"; loan segment {GB.HZ.SEGMENT_LABELS[h['segment']]}; "
+                f"N/A and missing NAICS {'included' if h['include_na'] else 'excluded'} (consolidated criteria, client "
+                "approval 14 December 2026)")] if GB.HZ.is_consolidated(h) else []),
             ("Source of application values", meta["source"]),
             ("Generated", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             ("Versions", "; ".join(f"{k} {v}" for k, v in (ctx.p.get("versions") or {}).items()) +
@@ -390,9 +395,12 @@ def write_filters(wb, ctx, extra=()):
             ("Reconciliation category", "Records without FirstDisbursementDate split into: LoanStatus COMMIT; "
                                         "ChargeOffDate present; PaidInFullDate present; other", COL["detail"]),
             ("Status group", "FalconBridge Lookup!J:K: " + sm, COL["group"]),
-            ("Analysis population", "Eligible and ApprovalDate inside the analysis horizon (Full history: every eligible "
-                                    "loan)", COL["inh"]),
-            ("FY2000 onward", "ApprovalFiscalYear >= 2000", COL["fy"]),
+            ("Analysis population", ("Eligible and meeting the analysis criteria: FirstDisbursementDate inside the "
+                                     "analysis horizon, the loan segment and the N/A option (consolidated criteria)"
+                                     if GB.HZ.is_consolidated(ctx.h) else "Eligible and ApprovalDate inside the analysis "
+                                     "horizon (Full history: every eligible loan)"), COL["inh"]),
+            ("FY2000 onward", "FirstDisbursementDate on or after 1999-10-01" if GB.HZ.is_consolidated(ctx.h)
+             else "ApprovalFiscalYear >= 2000", COL["fy"]),
             ("Size group", f"Above: GrossApproval rounded to whole dollars > ${ctx.t:,}; otherwise At or below", COL["size"]),
             ("Vintage", f"YEAR(FirstDisbursementDate); disbursed after the AsOfDate ({ctx.as_of}) -> 'Date exceptions'",
              COL["vint"]),
@@ -491,7 +499,8 @@ def sec_eligibility(wb, ctx):
              countifs(ctx, [("elig", "Y"), ("inh", "N")]), None, f"H{calc.r + 1}",
              (e.get("outside_horizon") or {}).get("loans", "not recorded"), "count", "-")
     calc.row("FY2000+ comparison", "FY2000+", "", "In analysis population; FY2000+ = Y", "fy2000",
-             "FY2000-onward comparison population", "COUNT, in analysis population, ApprovalFiscalYear >= 2000",
+             "FY2000-onward comparison population", "COUNT, in analysis population, FirstDisbursementDate >= "
+             "1999-10-01" if GB.HZ.is_consolidated(ctx.h) else "COUNT, in analysis population, ApprovalFiscalYear >= 2000",
              countifs(ctx, [("inh", "Y"), ("fy", "Y")]), None, f"H{calc.r + 1}",
              (e.get("fy2000") or {}).get("loans", "not recorded"), "count", "B-04")
     calc.row("Information", "", "", "In analysis population; N/A = Y", "na", "NaicsDescription 'N/A' loans",

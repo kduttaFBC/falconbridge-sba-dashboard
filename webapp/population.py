@@ -15,6 +15,10 @@ billions of dollars (or add-and-subtract running totals) would leave residues th
 share of exactly 1 computed as 0.9999999995 turns an average CPR of 100% into 45%). The only rounding is the final
 division.
   term    TermInMonths (0 when blank; for CRE / Non-CRE filters)
+  pif, co PaidInFullDate / ChargeOffDate ordinals (0 = none or unreadable)    } version 3: the calendar-year SBA
+  st      LoanStatus code (STATUS_CODES; 0 = any other status)                 } sources (benchmark groups,
+  afy     ApprovalFiscalYear (0 = blank or unreadable)                         } prepayment, static pool) and the
+                                                                               } consolidated criteria (sba_sources.py)
 The three ages are integers derived ONCE from the release AsOfDate with exactly the comparisons of FalconBridge's
 workbook tabs CumPrepay_by_LoanAge / CumChgOff_by_LoanAge (FOIA!AZ, BA, BC: (date - FirstDisbursementDate) / 365.25,
 counted at age k when BA >= k and AZ <= k): BA >= k  <=>  k <= floor(BA)  and  AZ <= k  <=>  k >= ceil(AZ) - so every
@@ -42,8 +46,10 @@ S, C, HZ = GB.S, GB.GC, GB.HZ
 DAYS_PER_YEAR = 365.25
 NONE = 127                       # kp / kc without the event
 ARRAYS = (("ind", "h"), ("appr", "i"), ("fd", "i"), ("kmax", "b"), ("kp", "b"), ("kc", "b"), ("gross", "q"),
-          ("coamt", "q"), ("term", "h"))
-CACHE_VERSION = 2
+          ("coamt", "q"), ("term", "h"), ("pif", "i"), ("co", "i"), ("st", "b"), ("afy", "h"))
+CACHE_VERSION = 3
+STATUS_CODES = {"P I F": 1, "CHGOFF": 2, "PURCH(NOT C/O)": 3, "LIQUID": 4, "COMMIT": 5, "EXEMPT": 6}
+STATUS_NAMES = {v: k for k, v in STATUS_CODES.items()}
 CACHE_KEEP = 3
 
 
@@ -126,6 +132,14 @@ class LoanTable:
         self.coamt.append(cents(r.get("GrossChargeOffAmount")))
         t = _f(r.get("TermInMonths"))
         self.term.append(int(min(max(t, 0), 32767)))
+        self.pif.append(pif.toordinal() if pif else 0)
+        self.co.append(co.toordinal() if co else 0)
+        self.st.append(STATUS_CODES.get((r.get("LoanStatus") or "").strip(), 0))
+        try:
+            fy = int(float((r.get("ApprovalFiscalYear") or "").strip() or 0))
+        except ValueError:
+            fy = 0
+        self.afy.append(fy if 0 < fy < 32767 else 0)
         return True
 
     @classmethod
@@ -172,6 +186,56 @@ def select(table, window=None, industries=None, include_na=True):
                 continue
         j = ind[i]
         if na[j] and not include_na:
+            dis["na"]["loans"] += 1
+            dis["na"]["orig"] += gross[i]
+            continue
+        if want is not None and not want[j]:
+            continue
+        out.append(i)
+    for v in dis.values():
+        v["orig"] = v["orig"] / 100
+    return out, dis
+
+
+def select_criteria(table, h, industries=None, floor=False, include_na=None):
+    """Indices of the loans meeting an analysis's criteria, plus what they left out (disclosed), for SBA sources.
+    h: a resolved horizon. Consolidated criteria (horizon.is_consolidated): window on FirstDisbursementDate, segment
+    (Standard / Small by horizon.is_above on GrossApproval), N/A per h["include_na"], and floor=True keeps loans first
+    disbursed on or after 1 October 1999. Otherwise the earlier rules: window on ApprovalDate (H1 disclosed), N/A per
+    include_na (default True), floor=True keeps ApprovalFiscalYear >= 2000 (the benchmark population).
+    industries: None = every industry; else NaicsDescription names (industry matching)."""
+    cons = HZ.is_consolidated(h)
+    na_ok = h["include_na"] if cons else (True if include_na is None else include_na)
+    want = None
+    if industries is not None:
+        names = set(industries)
+        want = bytearray(n in names for n in table.industries)
+    na = bytearray(is_na(n) for n in table.industries)
+    win = None
+    if h and h.get("filter"):
+        win = (date.fromisoformat(h["start"]).toordinal(), date.fromisoformat(h["end"]).toordinal())
+    dates = table.fd if cons else table.appr
+    seg = h["segment"] if cons else "total"
+    t = h["threshold"] if cons else 0
+    lo_floor = HZ.FY2000_START.toordinal()
+    out = array("i")
+    dis = {"no_approval_date": {"loans": 0, "orig": 0}, "na": {"loans": 0, "orig": 0}}      # orig in cents here
+    ind, gross, fd, afy = table.ind, table.gross, table.fd, table.afy
+    for i in range(len(table)):
+        if floor and ((fd[i] < lo_floor) if cons else (afy[i] < C.BENCHMARK_FIRST_FY)):
+            continue
+        if win is not None:
+            a = dates[i]
+            if not a:
+                dis["no_approval_date"]["loans"] += 1
+                dis["no_approval_date"]["orig"] += gross[i]
+                continue
+            if a < win[0] or a > win[1]:
+                continue
+        if seg != "total" and HZ.is_above(gross[i] / 100, t) != (seg == "above"):
+            continue
+        j = ind[i]
+        if na[j] and not na_ok:
             dis["na"]["loans"] += 1
             dis["na"]["orig"] += gross[i]
             continue
@@ -261,7 +325,7 @@ def build_release_table(folder, progress=print):
         f, rd, h = S._reader(path)
         ix = {k: h.index(k) for k in ("AsOfDate", "LoanStatus", C.F_FIRST_DISBURSEMENT, "PaidInFullDate",
                                       "ChargeOffDate", "ApprovalDate", "NaicsDescription", "GrossApproval",
-                                      "GrossChargeOffAmount", "TermInMonths")}
+                                      "GrossChargeOffAmount", "TermInMonths", "ApprovalFiscalYear")}
         with f:
             for row in rd:
                 if S.exclusion_reason(row[ix["LoanStatus"]], row[ix[C.F_FIRST_DISBURSEMENT]]):

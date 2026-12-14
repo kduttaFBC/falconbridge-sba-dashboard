@@ -93,8 +93,17 @@ class _Acc:
         return i
 
     def add(self, as_of, industry, fd_text, ga_text, pif_text, co_text, amt_text, status):
-        i = self._ind(industry)
         fd = S.parse_date(fd_text)
+        if not (fd > as_of or SP.FIRST <= fd.year <= SP.LAST):
+            self.out_of_range[self._ind(industry)] += 1
+            return
+        self.add_values(as_of, industry, fd, _cents(ga_text, self), _d(pif_text), _d(co_text),
+                        lambda: _cents(amt_text, self), status)
+
+    def add_values(self, as_of, industry, fd, gross, p, c, amt, status):
+        """add() on parsed values: fd / p / c dates (p, c None when absent), gross in cents, amt() -> charge-off
+        amount in cents (called only for a charged-off loan, as add() reads it), status the LoanStatus text."""
+        i = self._ind(industry)
         if fd > as_of:
             vi = DXV
         elif SP.FIRST <= fd.year <= SP.LAST:
@@ -102,14 +111,12 @@ class _Acc:
         else:
             self.out_of_range[i] += 1
             return
-        gross = _cents(ga_text, self)
         base = (i * NV + vi) * NVEC
         vec = self.vec
         vec[base] += gross
         vec[base + 1] += 1
         if status.strip() != COMMIT:
             vec[base + 2] += 1
-        p = _d(pif_text)
         if p is not None:
             if p > as_of:
                 vec[base + 3] += gross
@@ -123,9 +130,8 @@ class _Acc:
                     self.p_n.append(0)
                 self.p_v[s] += gross
                 self.p_n[s] += 1
-        c = _d(co_text)
         if c is not None:
-            amt = _cents(amt_text, self)
+            amt = amt()
             if c > as_of:
                 vec[base + 5] += amt
                 vec[base + 6] += 1

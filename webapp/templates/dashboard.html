@@ -8,13 +8,13 @@
 {% set frozen = payload.empty %}{% set cre = payload.provisional_cre %}
 {% set jbase = ("loans approved " ~ hz.start ~ " to " ~ hz.end) if hzf else "full history" %}
 {% set jfyb = ("loans approved " ~ ([hz.start, "1999-10-01"]|max) ~ " to " ~ hz.end) if hzf else "FY2000 onward" %}
-{% macro hidden(f, with_horizon=true) %}
+{% macro hidden(f, with_horizon=true, with_criteria=true) %}
   <input type="hidden" name="period" value="{{ f.period }}"><input type="hidden" name="name" value="{{ f.name }}">
   <input type="hidden" name="state" value="{{ f.state }}"><input type="hidden" name="cert" value="{{ f.cert }}">
   {% for l in f.loc %}<input type="hidden" name="loc" value="{{ l }}">{% endfor %}
   {% if with_horizon and f.horizon and f.horizon != "full" %}<input type="hidden" name="horizon" value="{{ f.horizon }}">
   {% if f.horizon == "custom" %}<input type="hidden" name="hstart" value="{{ f.hstart }}"><input type="hidden" name="hend" value="{{ f.hend }}">{% endif %}
-  {% if f.hpin %}<input type="hidden" name="hpin" value="{{ f.hpin }}">{% endif %}{% endif %}
+  {% if f.hpin %}<input type="hidden" name="hpin" value="{{ f.hpin }}">{% endif %}{% endif %}{% if with_criteria and f.seg %}<input type="hidden" name="seg" value="{{ f.seg }}">{% endif %}{% if with_criteria and f.na %}<input type="hidden" name="na" value="{{ f.na }}">{% endif %}
 {% endmacro %}
 {% macro report_actions() %}
   {% if saved %}
@@ -106,7 +106,22 @@
   </form>
 </div>
 {% endif %}
-<script>(function () { const b = document.getElementById("hcustom-btn"); if (!b) return;
+{% if crit and not saved %}<div class="tbar cbar" id="cbar">
+  <form method="get" action="/dashboard" class="tform">{{ hidden(form, with_criteria=false) }}
+    <input type="hidden" name="threshold" value="{{ form.threshold }}"><input type="hidden" name="na" value="{{ form.na }}">
+    <input type="hidden" name="tab" value="{{ tab }}" class="keep-tab">
+    <span class="inline">Loan segment</span>
+    <span class="chips">{% for k, label in segments.items() %}<button type="submit" name="seg" value="{{ k }}" class="chip{% if crit.segment == k %} on{% endif %}" title="{{ {'total': 'Every loan', 'above': 'GrossApproval rounded to whole dollars above $' ~ form.threshold, 'below': 'GrossApproval rounded to whole dollars at or below $' ~ form.threshold}[k] }}">{{ label }}{% if k != "total" %} ({{ "&gt;"|safe if k == "above" else "&le;"|safe }} ${{ form.threshold }}){% endif %}</button>{% endfor %}</span>
+  </form>
+  <form method="get" action="/dashboard" class="tform">{{ hidden(form, with_criteria=false) }}
+    <input type="hidden" name="threshold" value="{{ form.threshold }}"><input type="hidden" name="seg" value="{{ form.seg }}">
+    <input type="hidden" name="tab" value="{{ tab }}" class="keep-tab">
+    <span class="inline">N/A and missing NAICS</span>
+    <span class="chips"><button type="submit" name="na" value="0" class="chip{% if not crit.include_na %} on{% endif %}">Excluded</button><button type="submit" name="na" value="1" class="chip{% if crit.include_na %} on{% endif %}">Included</button></span>
+  </form>
+  <span class="muted tnote" id="crit-note">Applies to every tab, chart, download and the Excel workbook, for the lender and the SBA benchmark alike. Analysis horizon by FirstDisbursementDate.</span>
+</div>
+{% endif %}<script>(function () { const b = document.getElementById("hcustom-btn"); if (!b) return;
   b.addEventListener("click", () => { const c = document.getElementById("hcustom"); c.hidden = !c.hidden; b.setAttribute("aria-expanded", String(!c.hidden)); }); })();</script>
 {% if hz %}<p class="hperiod"><strong>Selected period:</strong> loans approved {{ hz.start or "from the first record" }} to {{ hz.end }}
   &middot; performance observed through {{ hz.observation_date }} &middot; SBA FOIA data as of {{ c.as_of }}</p>{% endif %}
@@ -348,8 +363,8 @@
     <div id="xa-body" hidden>
     <div class="xa-opts" id="xa-opts"><span class="muted">SBA benchmark industries:</span>
       <span class="seg small"><a class="{{ 'on' if exact.mode == 'matched' }}" href="/dashboard?{{ query }}&amp;la_ind=matched&amp;la_na={{ '1' if exact.include_na else '0' }}&amp;tab=benchmark" role="button">Lender's industries</a><a class="{{ 'on' if exact.mode == 'all' }}" href="/dashboard?{{ query }}&amp;la_ind=all&amp;la_na={{ '1' if exact.include_na else '0' }}&amp;tab=benchmark" role="button">All industries</a></span>
-      <span class="muted">N/A and missing NAICS:</span>
-      <span class="seg small"><a class="{{ 'on' if not exact.include_na }}" href="/dashboard?{{ query }}&amp;la_ind={{ exact.mode }}&amp;la_na=0&amp;tab=benchmark" role="button">Excluded</a><a class="{{ 'on' if exact.include_na }}" href="/dashboard?{{ query }}&amp;la_ind={{ exact.mode }}&amp;la_na=1&amp;tab=benchmark" role="button">Included</a></span>
+      {% if not crit %}<span class="muted">N/A and missing NAICS:</span>
+      <span class="seg small"><a class="{{ 'on' if not exact.include_na }}" href="/dashboard?{{ query }}&amp;la_ind={{ exact.mode }}&amp;la_na=0&amp;tab=benchmark" role="button">Excluded</a><a class="{{ 'on' if exact.include_na }}" href="/dashboard?{{ query }}&amp;la_ind={{ exact.mode }}&amp;la_na=1&amp;tab=benchmark" role="button">Included</a></span>{% endif %}
       <a id="xa-csv" href="/dashboard/exact-loan-age.csv?{{ xq }}">Download all tables (CSV, incl. industries)</a></div>
     <p class="fine" id="xa-pop"></p>
     <p class="fine" id="xa-method"></p>
@@ -1142,7 +1157,13 @@
   }
   document.querySelectorAll(".tabs button[data-tab]").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; render(); }));
   document.querySelectorAll(".subnav button").forEach((b) => b.addEventListener("click", () => { sub = b.dataset.sub; analysis(); }));
-  document.querySelectorAll("#bgsel button").forEach((b) => b.addEventListener("click", () => { bg = b.dataset.g; benchmark(); }));
+  document.querySelectorAll("#bgsel button").forEach((b) => b.addEventListener("click", () => { bg = b.dataset.g; benchmark(); }));{% if crit %}
+  {   // §9.12: with a Standard or Small loan segment selected, the whole page (lender and SBA) is that segment
+    const SEG = (C.horizon || {}).segment || "total";
+    if (SEG !== "total") document.querySelectorAll("#bgsel button").forEach((b) => {
+      if (b.dataset.g === "above" || b.dataset.g === "below") b.hidden = true;
+      if (b.dataset.g === "total") b.textContent = (SEG === "above" ? "Standard" : "Small") + " (selected segment)"; });
+  }{% endif %}
   document.querySelectorAll("#hsel button").forEach((b) => b.addEventListener("click", () => { hist = b.dataset.h; benchmark(); }));
   document.querySelectorAll("details.card").forEach((d) => d.addEventListener("toggle", () => { if (d.open && d.querySelector("#c-orig")) supplementary(); }));{% if payload.exact_loan_age and not payload.exact_loan_age.error and query is defined %}
   // ------------------------------------------------------------ Exact loan age (FalconBridge workbook tabs CumPrepay_by_LoanAge /

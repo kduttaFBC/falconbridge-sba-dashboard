@@ -98,7 +98,16 @@
       <span id="hz-custom" {% if form_h.horizon != "custom" %}hidden{% endif %}>
         <label class="inline">Start <input type="date" name="hstart" value="{{ form_h.hstart }}"{% if form_h.horizon != "custom" %} disabled{% endif %}></label>
         <label class="inline">End <input type="date" name="hend" value="{{ form_h.hend }}"{% if form_h.horizon != "custom" %} disabled{% endif %}></label></span>
-    </div>
+    </div>{% if form_h.criteria %}
+    <div class="row" id="crit-row">
+      <label>Loan segment (every lender and the SBA benchmark)
+        <select name="seg" id="seg">{% for k, label in (("total", "Total"), ("above", "Standard (above the threshold)"), ("below", "Small (at or below the threshold)")) %}<option value="{{ k }}" {% if form_h.seg == k %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>N/A and missing NAICS
+        <select name="na" id="na"><option value="0" {% if form_h.na != "1" %}selected{% endif %}>Excluded</option><option value="1" {% if form_h.na == "1" %}selected{% endif %}>Included</option></select>
+      </label>
+      <span class="muted">Analysis horizon by FirstDisbursementDate.</span>
+    </div>{% endif %}
     <div class="combo">
       <label for="bank-input">Add a lender (up to {{ max_lenders }})</label>
       <input id="bank-input" placeholder="Loading banks..." disabled role="combobox" aria-expanded="false" aria-controls="bank-list" aria-autocomplete="list">

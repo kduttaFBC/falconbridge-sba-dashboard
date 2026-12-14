@@ -55,9 +55,13 @@ def disclosure(horz, rows_all, rows, excluded, bdata, n_industries, as_of, undis
             n, m = inv.get(y, [0, 0.0]), allv[y]
             cov.append({"vintage": y, "in_horizon": n[0], "all": m[0], "coverage": n[0] / m[0] if m[0] else None,
                         "in_horizon_orig": n[1], "all_orig": m[1], "partial": 0 < n[0] < m[0]})
-        out["coverage"] = {"vintages": cov, "rule": "Share of the lender's eligible loans of each disbursement vintage "
+        out["coverage"] = {"vintages": cov, "rule": ("Share of the lender's eligible loans of each disbursement vintage "
+                           "in the analysis population (first disbursed in the selected window and meeting the segment and "
+                           "N/A criteria). Below 100%: the vintage is only partly in the cohort (window boundary or "
+                           "criteria); this is not a partial reporting year." if HZ.is_consolidated(horz) else
+                           "Share of the lender's eligible loans of each disbursement vintage "
                            "approved in the selected window. Below 100%: the vintage is only partly in the cohort "
-                           "(approval-period boundary); this is not a partial reporting year."}
+                           "(approval-period boundary); this is not a partial reporting year.")}
         lender_all = {(r.get(C.F_SECTOR) or C.NA_SECTOR) for r in rows_all}
         out["benchmark"] = {"industries_in_horizon": n_industries, "industries_all_history": len(lender_all),
                             "rule": HZ.RULES["fy2000_industries"]}
@@ -72,7 +76,8 @@ def bank_period_label(horz, as_of):
 
 def bench_period_label(horz, as_of):
     s = max(horz["start"], HZ.FY2000_START.isoformat())
-    return (f"Approved {s} to {horz['end']} (FY{C.BENCHMARK_FIRST_FY} onward) - Originations & Performance "
+    return (f"{'First disbursed' if HZ.is_consolidated(horz) else 'Approved'} {s} to {horz['end']} "
+            f"(FY{C.BENCHMARK_FIRST_FY} onward) - Originations & Performance "
             f"(as of {as_of.month}/{as_of.year})")
 
 
@@ -84,6 +89,15 @@ def info_rows(horz, disc=None, n_all=None, n_rows=None):
              + ("" if horz["filter"] else " (no approval-date filter)")),
             ("Analysis horizon: performance observed through (AsOfDate)", horz["as_of"]),
             ("Analysis horizon methodology", HZ.METHODOLOGY)]
+    if HZ.is_consolidated(horz):                # MASTER_EXECUTION_PLAN §9.12 (client approval 14 December 2026)
+        rows += [("Analysis criteria (consolidated, client approval 14 December 2026)", horz["description"]),
+                 ("Analysis criteria: date basis", "FirstDisbursementDate (the window above is a disbursement window; "
+                  "the FY2000-onward comparison and the SBA benchmark use FirstDisbursementDate on or after 1999-10-01)"),
+                 ("Analysis criteria: loan segment", f"{HZ.SEGMENT_LABELS[horz['segment']]}"
+                  + ("" if horz["segment"] == "total" else f" (GrossApproval rounded to whole dollars "
+                     f"{'>' if horz['segment'] == 'above' else '<='} ${horz['threshold']:,}), lender and SBA benchmark")),
+                 ("Analysis criteria: N/A and missing NAICS", "included" if horz["include_na"] else
+                  "excluded from the lender and the SBA benchmark")]
     if horz["filter"]:
         ex = disc["excluded"]
         rows += [
@@ -223,13 +237,16 @@ def checks(horz, disc, n_rows, n_all, ps_info, n_industries):
     s, e = date.fromisoformat(horz["start"]), date.fromisoformat(horz["end"])
     d = lambda x: f"DATE({x.year},{x.month},{x.day})"                    # noqa: E731
     sec = "Analysis horizon (Step 6)"
+    # consolidated criteria (§9.12): the window is on FirstDisbursementDate (FOIA!S), otherwise ApprovalDate (FOIA!Q)
+    col, fld, verb = (("FOIA!$S:$S", "FirstDisbursementDate", "first disbursed") if HZ.is_consolidated(horz)
+                      else ("FOIA!$Q:$Q", "ApprovalDate", "approved"))
     out = [
-        (sec, "FOIA rows with a readable ApprovalDate = loans in the analysed population", "=COUNT(FOIA!$Q:$Q)",
-         "ApprovalDate", n_rows, INT),
-        (sec, f"FOIA rows approved before the window start ({s})", f'=COUNTIFS(FOIA!$Q:$Q,"<"&{d(s)})',
-         "ApprovalDate", 0, INT),
-        (sec, f"FOIA rows approved after the window end ({e})", f'=COUNTIFS(FOIA!$Q:$Q,">"&{d(e)})',
-         "ApprovalDate", 0, INT),
+        (sec, f"FOIA rows with a readable {fld} = loans in the analysed population", f"=COUNT({col})",
+         fld, n_rows, INT),
+        (sec, f"FOIA rows {verb} before the window start ({s})", f'=COUNTIFS({col},"<"&{d(s)})',
+         fld, 0, INT),
+        (sec, f"FOIA rows {verb} after the window end ({e})", f'=COUNTIFS({col},">"&{d(e)})',
+         fld, 0, INT),
         (sec, "PerformanceSummary # of Loans Orig. (K6) = loans approved in the window", f"={C.SH_SUMMARY}!K6",
          "ApprovalDate, FirstDisbursementDate, LoanStatus", n_rows, INT),
         (sec, "Analysis_Horizon population: in window + outside + excluded (H1) = all eligible loans",

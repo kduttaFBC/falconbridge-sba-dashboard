@@ -223,6 +223,14 @@ _FIELDS = (
                 if b["horizon"]["filter"] else b["horizon"]["label"]),
      "The analyses cover loans approved in different periods (different loan cohorts, different ages); their rates "
      "describe different populations. A relative horizon is compared by the dates it resolved to when saved."),
+    ("Analysis criteria (date basis, loan segment, N/A industry)",
+     lambda b: (b["horizon"].get("basis", "approval"), b["horizon"].get("segment", "total"),
+                b["horizon"].get("include_na")),
+     lambda b: (f"FirstDisbursementDate; {b['horizon'].get('segment', 'total')}; N/A "
+                f"{'included' if b['horizon'].get('include_na') else 'excluded'}"
+                if b["horizon"].get("basis") == "disbursement" else "ApprovalDate horizon (earlier criteria)"),
+     "The analyses select loans by different criteria (date basis, Standard / Small segment or the N/A industry "
+     "option); their figures describe different populations."),
     ("Original loan balance threshold", lambda b: b["threshold"],
      lambda b: f"${b['threshold']:,}" if isinstance(b["threshold"], int) else "not recorded",
      "The Standard / Small loan categories and the Standard benchmark split at different amounts."),

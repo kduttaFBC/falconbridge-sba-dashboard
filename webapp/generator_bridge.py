@@ -102,8 +102,13 @@ def generate(period, selection, output_dir, inputs, log, threshold=None, horizon
     """horizon = {"kind", "start", "end"} as selected (start / end for a custom range only); resolved by the generator
     against the release AsOfDate with the dashboard's rules. None = Full history."""
     folder = periods()[period]
+
+    def benchmark_data(h, t):                  # consolidated criteria (§9.12): the release loan-table SBA source
+        from . import analysis as AN
+        with AN._lock:
+            return AN.sba_source(period, h, "bench")
     return G.generate(selection, folder, period_date(period), output_dir=output_dir, overwrite=False, log=log,
-                      inputs=inputs, threshold=threshold, horizon=horizon)
+                      inputs=inputs, threshold=threshold, horizon=horizon, benchmark_data=benchmark_data)
 
 
 SelectionError, SourceError = S.LenderSelectionError, S.SourceError

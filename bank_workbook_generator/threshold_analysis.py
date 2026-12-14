@@ -16,6 +16,7 @@ from openpyxl.utils import get_column_letter as L
 
 import benchmark as B
 import config as C
+import horizon as HZ
 from source_data import parse_date
 from template_populator import reason_formula, result_formula
 from validation import Group, _f
@@ -121,10 +122,11 @@ def _key_of(row, kind, as_of):
     return row[C.F_SECTOR] if kind == "i" else row[C.F_SUBPROGRAM]
 
 
-def _group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups):
+def _group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups, floor=None):
     """Measures of every row key of each loan group (full history and FY2000 onward), the charge-offs by year of
     ChargeOffDate and the loan status counts of each group. groups = [(key, predicate(row) or None for every loan)]."""
-    hist_rows = {"full": rows, "fy2000": [r for r in rows if in_fy2000(r)]}
+    floor = floor or in_fy2000          # consolidated criteria: horizon.in_floor (FirstDisbursementDate >= 1999-10-01)
+    hist_rows = {"full": rows, "fy2000": [r for r in rows if floor(r)]}
     blocks = {}
     for h, _ in HISTORIES:
         for gk, pred in groups:
@@ -164,12 +166,13 @@ def _group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, gr
             "status": status}
 
 
-def compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms):
+def compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms, floor=None):
     """{"blocks": {(history, group): {(kind, key): measures}}, "chgoff_by_year": ..., "status": ...}."""
     years = [y for y in years if y != DX]
     groups = [(gk, None if gk == "total" else (lambda r, a=(gk == "above"): is_above(r, threshold) == a))
               for gk, _ in GROUPS]
-    return {"threshold": threshold, **_group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups)}
+    return {"threshold": threshold, **_group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups,
+                                                   floor)}
 
 
 # Stream D (pending client confirmation; only with the pending-methodology flag on): the bank's Non-CRE / CRE groups,
@@ -182,12 +185,12 @@ def is_cre(row, months):
     return B.is_cre(row.get("TermInMonths"), months)
 
 
-def compute_term(rows, status_map, as_of, months, years, sector_labels, subprograms):
+def compute_term(rows, status_map, as_of, months, years, sector_labels, subprograms, floor=None):
     """compute() for the bank's Non-CRE and CRE groups at a CRE term threshold (120 or 180 months)."""
     years = [y for y in years if y != DX]
     groups = [(gk, lambda r, c=(gk == "cre"): is_cre(r, months) == c) for gk, _ in TERM_GROUPS]
     return {"cre_term_months": months,
-            **_group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups)}
+            **_group_blocks(rows, status_map, as_of, years, sector_labels, subprograms, groups, floor)}
 
 
 # ---------------------------------------------------------------- worksheet
@@ -231,7 +234,9 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels, 
     scope = "selected period" if horizon and horizon.get("filter") else "full history"
     years = sorted(ps_info["year_rows"])
     subprograms = list(ps_info["subprogram_row_map"])
-    res = compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms)
+    cons = HZ.is_consolidated(horizon)
+    res = compute(rows, status_map, as_of, threshold, years, sector_labels, subprograms,
+                  floor=(lambda r: HZ.in_floor(r, horizon)) if cons else None)
     lay = layout(years, sector_labels, subprograms, res["chgoff_years"], res["statuses"])
     ws = wb.create_sheet(SHEET)
     bold = Font(bold=True)
@@ -248,9 +253,11 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels, 
     ws["A4"], ws["B4"] = "Classification value (threshold + 0.5)", threshold + 0.5
     ws["C4"] = (f"Above {lab}: GrossApproval {up} B4, i.e. GrossApproval rounded to whole dollars > ${threshold:,} "
                 f"(the benchmark's Standard rule). At or below {lab}: GrossApproval {down} B4 (benchmark Small).")
-    ws["A6"] = ("Comparison basis: the FY2000-onward blocks use ApprovalFiscalYear >= 2000, the benchmark's population "
-                "rule. Bank definitions (status-based defaulted / active) are kept; the benchmark's are date-based "
-                "(see Benchmark_Notes).")
+    ws["A6"] = (("Comparison basis: the FY2000-onward blocks use FirstDisbursementDate on or after 1 October 1999, the "
+                 "benchmark's population rule (consolidated criteria, client approval 14 December 2026)." if cons else
+                 "Comparison basis: the FY2000-onward blocks use ApprovalFiscalYear >= 2000, the benchmark's population "
+                 "rule.") + " Bank definitions (status-based defaulted / active) are kept; the benchmark's are "
+                "date-based (see Benchmark_Notes).")
     for (h, gk), b in lay["blocks"].items():
         c0 = _col(b, 0)
         ht = hist[h]
@@ -274,7 +281,7 @@ def write_sheet(wb, ps_info, status_map, rows, as_of, threshold, sector_labels, 
                 "dx": ',FOIA!$S:$S,">"&FOIA!$AW$2',                       # F4: Date exceptions row
                 "i": ",FOIA!$Z:$Z,$A{r}", "s": ",FOIA!$U:$U,$A{r}"}
     crit_grp = {"total": "", "above": f',FOIA!$O:$O,"{up}"&$B$4', "below": f',FOIA!$O:$O,"{down}"&$B$4'}
-    crit_hist = {"full": "", "fy2000": f',FOIA!$R:$R,">={FY_START}"'}
+    crit_hist = {"full": "", "fy2000": (',FOIA!$S:$S,">="&DATE(1999,10,1)' if cons else f',FOIA!$R:$R,">={FY_START}"')}
     for (kind, key), r in lay["rows"].items():
         if kind != "total" and kind not in seen:
             seen.add(kind)
