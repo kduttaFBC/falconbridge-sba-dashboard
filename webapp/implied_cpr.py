@@ -173,15 +173,161 @@ def panel(payload):
 
 
 def display_payload(payload):
-    """A shallow copy of the payload with "implied_cpr" (panel) for display; the given payload is not changed. Apply
-    after every other display transform (loan-age block, NAICS display copy). R-17 was approved with the 8 December
-    2026 decisions, so it follows the same switch: with the kill switch (FBX_APPROVED_METHODOLOGY other than "1") the
-    payload is returned unchanged."""
+    """A shallow copy of the payload with "implied_cpr" (panel) and "annual_cpr" (annual()) for display; the given
+    payload is not changed. Apply after every other display transform (loan-age block, NAICS display copy). R-17 was
+    approved with the 8 December 2026 decisions and the Annual Implied CPR chart on 14 December 2026, so both follow
+    the same switch: with the kill switch (FBX_APPROVED_METHODOLOGY other than "1") the payload is returned
+    unchanged."""
     from . import methodology as M
     if not M.approved():
         return payload
+    out = payload
     p = panel(payload)
-    return payload if p is None else dict(payload, implied_cpr=p)
+    if p is not None:
+        out = dict(out, implied_cpr=p)
+    a = annual(payload)
+    if a is not None:
+        out = dict(out, annual_cpr=a)
+    return out
+
+
+# ---------------------------------------------------------------- Annual Implied CPR (client approval 2026-12-14)
+# Presentation only. The rate IS the payload's existing annual paid-in-full rate (prepayment.rates(): original amount
+# of loans paid in full in the calendar year / estimated opening balance, rules C-1 to C-3, C-7), for the bank and the
+# industry-matched SBA benchmark exactly as payload["prepayment"] holds them (the analysis's centralized criteria). Nothing
+# is recalculated, no SBA data is read, and nothing is stored, saved, audited or written to a workbook. This block only
+# selects the latest ANNUAL_YEARS calendar years and words the comparison: every difference and change below is computed
+# from the rates as displayed (percent, two decimals, half-up), so a tooltip's figures always add up on the page.
+# C-9 / U-2 (past-maturity payoffs) are not implemented: the rule set is the paid-in-full rate's.
+ANNUAL_YEARS = 10
+ANNUAL_TITLE = "Annual Implied CPR"
+ANNUAL_DISCLOSURE = (
+    "Annual Implied CPR is an estimated CPR proxy based on original loan amounts: the original amount of loans paid in "
+    "full during the calendar year ÷ the estimated outstanding balance at the start of that year (prior year-end "
+    "balance of original amounts: loans disbursed, less loans paid in full or charged off). Actual outstanding "
+    "principal balances and scheduled principal payments are not in the SBA FOIA data, so it is not a conventional "
+    "CPR.",
+    "It is numerically equivalent to the paid-in-full rate shown below (the same approved calculation) and follows the "
+    "same rules: every payoff counts, including payoffs at or after maturity; a loan disbursed and paid off in the same "
+    "year counts in that year's payoffs but in no starting balance; a loan with no recorded payoff or charge-off stays "
+    "in the balance.",
+    "The bank and the industry-matched SBA benchmark use identical selection criteria and the same calculation; years are "
+    "calendar years of the payoff, whatever the loan's origination year.")
+MINUS = "\u2212"
+MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+               "November", "December")
+
+
+def _shown(rate):
+    """A rate as the displayed percentage (two decimals, half-up) as a Decimal; None stays None."""
+    from decimal import ROUND_HALF_UP, Decimal
+    if rate is None:
+        return None
+    return (Decimal(repr(rate)) * 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _pc(d):
+    return f"{d:.2f}%"
+
+
+def _pts(d):
+    a = abs(d)
+    return f"{a:.2f} percentage point" + ("" if a == 1 else "s")
+
+
+def _change(who, now, before, prev_year):
+    if now == before:
+        return f"{who} was unchanged at {_pc(now)}"
+    return f"{who} {'rose' if now > before else 'fell'} by {_pts(now - before)} (from {_pc(before)} in {prev_year})"
+
+
+def annual(payload):
+    """The Annual Implied CPR display block for a payload, or None (no prepayment section, or none available)."""
+    pp = payload.get("prepayment") if not payload.get("empty") else None
+    if not pp or not pp.get("available") or not (pp.get("lender") or {}).get("rows"):
+        return None
+    rows = pp["lender"]["rows"]
+    bench = pp.get("benchmark")
+    brow = {r["year"]: r for r in bench["rows"]} if bench else {}
+    lrow = {r["year"]: r for r in rows}
+    as_of = _as_date(pp.get("as_of"))
+    last = rows[-1]["year"]
+    shown = [r for r in rows if r["year"] > last - ANNUAL_YEARS]
+    years = []
+    for r in shown:
+        y, part, mo = r["year"], bool(r.get("partial")), r.get("months")
+        span = f"January to {MONTH_NAMES[mo - 1]} {y}" if part and mo else str(y)
+        label = f"{y} (Jan–{MONTH_NAMES[mo - 1][:3]})" if part and mo else str(y)
+        b = _shown(r.get("pif_rate"))
+        s = _shown(brow[y].get("pif_rate")) if y in brow else None
+        diff = b - s if b is not None and s is not None else None
+        sent, tip = [], []
+        if b is None:
+            sent.append(f"In {span}, the bank had no estimated outstanding balance at the start of the year, so no rate "
+                        "is shown." + (f" The industry-matched SBA benchmark's Annual Implied CPR was {_pc(s)}."
+                                       if s is not None else ""))
+        elif s is None:
+            sent.append(f"In {span}, the bank's Annual Implied CPR was {_pc(b)}. No SBA benchmark figure is available "
+                        "for this selection.")
+        elif diff == 0:
+            sent.append(f"In {span}, the bank's Annual Implied CPR was {_pc(b)}, the same as the industry-matched SBA "
+                        "benchmark.")
+        else:
+            sent.append(f"In {span}, the bank's Annual Implied CPR was {_pc(b)}, compared with {_pc(s)} for the "
+                        f"industry-matched SBA benchmark: {_pts(diff)} {'higher' if diff > 0 else 'lower'}.")
+        if diff is not None:
+            tip.append("Difference: " + ("none (the same rate)" if diff == 0 else
+                                         f"{'+' if diff > 0 else MINUS}{abs(diff):.2f} percentage points "
+                                         f"(bank {'higher' if diff > 0 else 'lower'})"))
+        prev, cb, cs = None, None, None
+        if part:
+            sent.append(f"{y} covers {mo} month{'s' if mo != 1 else ''}, through {as_of:%B} {as_of.day}, {y}, and is "
+                        f"not annualized, so it is not compared with {y - 1}."
+                        + (f" The bank and the SBA benchmark cover the same {mo} months." if diff is not None else ""))
+            tip.append(f"Change from {y - 1}: not compared (partial year, {mo} months, not annualized)")
+        else:
+            p = lrow.get(y - 1)
+            if p is not None and not p.get("partial"):
+                prev = y - 1
+                pb = _shown(p.get("pif_rate"))
+                ps = _shown(brow[prev].get("pif_rate")) if prev in brow else None
+                cb = b - pb if b is not None and pb is not None else None
+                cs = s - ps if s is not None and ps is not None else None
+                parts = ([_change("the bank's rate", b, pb, prev)] if cb is not None else []) + \
+                        ([_change("the SBA benchmark's", s, ps, prev)] if cs is not None else [])
+                if parts:
+                    sent.append(f"Compared with {prev}, " + " and ".join(parts) + ".")
+                if b is not None and pb is None:
+                    sent.append(f"No comparison with {prev}: the bank has no figure for that year.")
+                fmt = lambda c: "–" if c is None else ("no change" if c == 0 else  # noqa: E731
+                                                            f"{'+' if c > 0 else MINUS}{abs(c):.2f} pts")
+                tip.append(f"Change from {prev}: bank {fmt(cb)}" + (f", SBA {fmt(cs)}" if bench else ""))
+            else:
+                sent.append(f"No comparison with {y - 1}: the bank has no figure for that year.")
+        if r.get("pif_dates_caveat"):
+            sent.append("Payoff dates before 2006 are incomplete in the SBA data, so this year's rate is not reliable.")
+        years.append({"year": y, "label": label, "partial": part, "months": mo, "bank": r.get("pif_rate"),
+                      "sba": brow[y].get("pif_rate") if y in brow else None,
+                      "bank_text": _pc(b) if b is not None else "no rate", "sba_text": _pc(s) if s is not None else
+                      ("no rate" if bench else "not available"),
+                      "diff_pp": float(diff) if diff is not None else None, "prev_year": prev,
+                      "bank_change_pp": float(cb) if cb is not None else None,
+                      "sba_change_pp": float(cs) if cs is not None else None,
+                      "pif_dates_caveat": bool(r.get("pif_dates_caveat")), "tooltip": tip, "sentences": sent})
+    notes = list(ANNUAL_DISCLOSURE)
+    pt = [x for x in years if x["partial"]]
+    if pt:
+        x = pt[-1]
+        notes.append(f"{x['label']}: a partial reporting year ({x['months']} months, through {as_of:%B} {as_of.day}, "
+                     f"{x['year']}), shown as observed and not annualized; it is not comparable with full years.")
+    if not bench:
+        notes.append("SBA benchmark: " + (pp.get("benchmark_note") or "not available for this selection."))
+    full = [x["year"] for x in years if not x["partial"]]
+    return {"title": ANNUAL_TITLE, "years": years, "first": years[0]["year"], "last": years[-1]["year"],
+            "n_years": ANNUAL_YEARS, "default_year": full[-1] if full else years[-1]["year"],
+            "benchmark": bool(bench), "notes": notes,
+            "source": "Paid-in-full rate (prepayment.rates), bank and industry-matched SBA benchmark, as calculated "
+                      "for this analysis"}
 
 
 def compare_rows(columns, top, as_of=None):

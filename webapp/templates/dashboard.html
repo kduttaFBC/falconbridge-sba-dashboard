@@ -216,7 +216,15 @@
       <div id="t-sub"></div></section>
   </div>
   <div class="sub" id="sub-prepay">
-    <section class="card"><div class="sec-head"><h2>Prepayments, liquidations and loss severity by year</h2>
+{% if payload.annual_cpr %}    <section class="card" id="acpr-card"><style>#acpr-card .acpr-pick { margin: .6rem 0 .3rem; } #acpr-card .acpr-tiles { display: flex; gap: 2rem; flex-wrap: wrap; margin: .4rem 0; } #acpr-card .acpr-tiles div { min-width: 8rem; } #acpr-card .acpr-tiles strong { display: block; font-size: 1.35rem; } #acpr-card .acpr-detail { border: 1px solid var(--line, #e3e7ec); border-radius: 8px; padding: .7rem .9rem; }</style>
+      <div class="sec-head"><h2>Annual Implied CPR</h2><span class="muted" id="acpr-sub"></span></div>
+      <p class="fine" id="acpr-lead"></p>
+      <div class="cv"><canvas id="c-acpr" role="img" aria-label="Annual Implied CPR by calendar year: bank and industry-matched SBA benchmark"></canvas></div>
+      <div class="acpr-pick"><label class="inline">Explain a year <select id="acpr-sel" aria-label="Annual Implied CPR: year to explain"></select></label> <span class="muted">or select a point on the chart</span></div>
+      <div class="acpr-detail" id="acpr-detail" aria-live="polite"></div>
+      <ul class="facts-list caveat" id="acpr-notes"></ul>
+    </section>
+{% endif %}    <section class="card"><div class="sec-head"><h2>Prepayments, liquidations and loss severity by year</h2>
       <span class="muted" id="pp-sub"></span></div>
       <div id="pp-body">
       <ul class="facts-list sp-defs">
@@ -720,10 +728,45 @@
 
   // static pool (ChargeOffsByVintage): every figure comes from the payload; curves are the running totals computed
   // server-side, so nothing is calculated here. Colour follows the vintage (older = darker), never the selection.
-  // ------------------------------------------------------------ Prepayments & liquidations (webapp/prepayment.py)
+{% if payload.annual_cpr %}  // Annual Implied CPR (client approval 14 December 2026; webapp/implied_cpr.annual): the payload's own annual
+  // paid-in-full rates, latest calendar years; values, differences, changes and sentences all come from the server
+  function annualCpr() {
+    const A_ = P.annual_cpr, Y = A_.years, sel = document.getElementById("acpr-sel"), det = document.getElementById("acpr-detail");
+    document.getElementById("acpr-sub").textContent = `${Y[0].label}–${Y[Y.length - 1].label} · calendar year of payoff · estimated CPR proxy (original loan amounts)`;
+    document.getElementById("acpr-lead").textContent = `Share of the estimated outstanding balance at the start of each year that was paid off during the year: ${C.bank_name} and ` +
+      (A_.benchmark ? "the industry-matched SBA benchmark (SBA 7(a) loans in the bank's industries, the same selection criteria)." : "no SBA benchmark for this selection.");
+    const part = (c) => Y[c.p1DataIndex] && Y[c.p1DataIndex].partial;
+    const set = (label, key, color) => Object.assign(line(label, Y.map((r) => num(r[key])), color, false), {
+      pointRadius: Y.map((r) => r.partial ? 4 : 3), pointHoverRadius: 6, pointBackgroundColor: Y.map((r) => r.partial ? "#fff" : color),
+      pointBorderColor: color, segment: {borderDash: (c) => part(c) ? [5, 4] : undefined}, spanGaps: false});
+    const show = (i) => {
+      const r = Y[i];
+      sel.value = String(r.year);
+      det.innerHTML = `<strong>${esc(r.label)}</strong>${r.partial ? ' <span class="tag-s">partial year, not annualized</span>' : ""}` +
+        `<div class="acpr-tiles"><div><span class="muted">${esc(C.bank_name)}</span><strong style="color:${BLUE}">${esc(r.bank_text)}</strong></div>` +
+        (A_.benchmark ? `<div><span class="muted">SBA benchmark</span><strong style="color:${ORANGE}">${esc(r.sba_text)}</strong></div>` +
+          `<div><span class="muted">Difference</span><strong>${r.diff_pp === null ? "–" : (r.diff_pp > 0 ? "+" : r.diff_pp < 0 ? "−" : "") + Math.abs(r.diff_pp).toFixed(2) + " pp"}</strong></div>` : "") +
+        `</div>` + r.sentences.map((t) => `<p>${esc(t)}</p>`).join("");
+    };
+    chart("c-acpr", "line", Y.map((r) => r.label), [set(C.bank_name, "bank", BLUE)].concat(A_.benchmark ? [set("SBA benchmark", "sba", ORANGE)] : []), {fmt: pct, options: {
+      onClick: (e, els) => { if (els.length) show(els[0].index); },
+      plugins: {legend: {display: true, position: "top", align: "start", labels: {boxWidth: 10, boxHeight: 10, color: INK}},
+        tooltip: {callbacks: {
+          title: (items) => Y[items[0].dataIndex].label + (Y[items[0].dataIndex].partial ? " · partial year, not annualized" : ""),
+          label: (ctx) => `${ctx.dataset.label}: ${ctx.datasetIndex === 0 ? Y[ctx.dataIndex].bank_text : Y[ctx.dataIndex].sba_text}`,
+          afterBody: (items) => Y[items[0].dataIndex].tooltip}}},
+      scales: {x: {grid: {display: false}, ticks: {color: MUTED, maxRotation: 0, autoSkip: false}},     // every year labelled
+               y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}});
+    sel.innerHTML = Y.slice().reverse().map((r) => `<option value="${r.year}">${esc(r.label)}</option>`).join("");
+    sel.onchange = () => show(Y.findIndex((r) => String(r.year) === sel.value));
+    show(Y.findIndex((r) => r.year === A_.default_year));
+    document.getElementById("acpr-notes").innerHTML = A_.notes.map((t) => `<li>${esc(t)}</li>`).join("");
+  }
+{% endif %}  // ------------------------------------------------------------ Prepayments & liquidations (webapp/prepayment.py)
   const PPD = P.prepayment || null;
   function prepay() {
-    const lim = document.getElementById("pp-limit"), body = document.getElementById("pp-body"), tabs = document.getElementById("pp-tables");
+{% if payload.annual_cpr %}    annualCpr();
+{% endif %}    const lim = document.getElementById("pp-limit"), body = document.getElementById("pp-body"), tabs = document.getElementById("pp-tables");
     if (!PPD || !PPD.available) {
       body.hidden = true; tabs.hidden = true; lim.hidden = false;
       lim.textContent = !PPD ? "Prepayment and liquidation figures were not stored with this saved analysis (earlier dashboard version). Start a new analysis for the same criteria to see them."
