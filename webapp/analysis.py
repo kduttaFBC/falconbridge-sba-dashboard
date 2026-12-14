@@ -236,20 +236,25 @@ def sba_selection(period, h, floor=False):
 
 
 _sba_cache = OrderedDict()
-SBA_CACHE = 2
+SBA_CACHE = 3                          # one of each kind (the last analysis); the release table itself is mapped
 
 
-def sba_source(period, h, kind):
+def sba_source(period, h, kind, industries=None):
     """One SBA source (bench / pp / bsp) for consolidated criteria h, from the release loan table (sba_sources.py).
+    industries (pp only): the lender's industries - the prepayment benchmark sums only those, so only they are built.
     Bounded cache; built under the caller's lock."""
     def make():
         if kind == "bench":
             t, idx, _ = sba_selection(period, h, floor=True)
             return SS.bench_data(t, idx, h["threshold"], files=[p.name for p in S.source_files(GB.periods()[period])],
                                  window_note=[h["start"], h["end"]] if h["filter"] else None)
+        if kind == "pp":
+            t = POP.release_table(GB.periods()[period], progress=lambda *_: None)
+            return SS.pp_release(t, POP.select_criteria(t, h, industries=industries)[0])
         t, idx, _ = sba_selection(period, h)
-        return SS.pp_release(t, idx) if kind == "pp" else SS.bsp_grid(t, idx)
-    return _lru(_sba_cache, (period, kind) + HZ.key(h), make, SBA_CACHE)
+        return SS.bsp_grid(t, idx)
+    key = (period, kind) + HZ.key(h) + ((tuple(industries),) if industries is not None else ())
+    return _lru(_sba_cache, key, make, SBA_CACHE)
 
 
 def bench_data(period, threshold, h=None):
@@ -708,7 +713,7 @@ def prepayment(period, rows, as_of, horz):
     under an analysis horizon the lender cohort is shown alone (applying the horizon to this benchmark is open
     decision U-7)."""
     if HZ.is_consolidated(horz):           # the SBA loans meeting the same criteria (horizon applied: §9.12)
-        return PP.panel(rows, as_of, sba_source(period, horz, "pp"))
+        return PP.panel(rows, as_of, sba_source(period, horz, "pp", sorted({r[C.F_SECTOR] for r in rows})))
     if horz.get("filter"):
         return PP.panel(rows, as_of, None, benchmark_note="The industry-matched SBA benchmark for prepayments and "
                         "liquidations is shown for Full history only.")
@@ -742,7 +747,7 @@ def prepayment_industry_year(period, sel, horz, year, as_of=None):
     rows = HZ.select_disclosed(ext["rows"], horz)[0] if (horz.get("filter") or cons) else ext["rows"]
     if cons:
         with _lock:
-            release = sba_source(period, horz, "pp")
+            release = sba_source(period, horz, "pp", sorted({r[C.F_SECTOR] for r in rows}))
     else:
         release = None if horz.get("filter") else PP.release_grid(GB.periods()[period], progress=lambda *_: None)
     return PP.industry_year(rows, as_of, year, release)
