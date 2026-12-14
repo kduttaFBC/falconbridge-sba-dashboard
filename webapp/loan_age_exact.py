@@ -235,6 +235,10 @@ def describe(horz, mode, include_na, lender_na_loans):
         win += f"; {POP.HZ.SEGMENT_LABELS[horz['segment']]} loans only (threshold ${horz['threshold']:,})"
     ind = ("the lender's industries in the analysis horizon" if mode == "matched" else "all industries")
     na = ("N/A and missing NAICS included" if include_na else "N/A and missing NAICS excluded")
+    if POP.HZ.is_consolidated(horz):           # §9.12: one N/A option for the lender and the SBA benchmark
+        return {"sba": f"All eligible SBA 7(a) loans: {win}; {ind}; {na}.",
+                "lender": f"The lender's eligible loans meeting the same criteria: {win}; {na}"
+                          + (f" ({lender_na_loans} N/A or missing NAICS loans)" if lender_na_loans else "") + "."}
     return {"sba": f"All eligible SBA 7(a) loans: {win}; {ind}; {na}.",
             "lender": "The lender's eligible loans in the analysis horizon, every industry"
                       + (f" (including {lender_na_loans} with N/A or missing NAICS)" if lender_na_loans else "") + "."}

@@ -239,3 +239,28 @@ def test_workbook_carries_the_criteria(on):
     import openpyxl
     wb = openpyxl.load_workbook(Path(A.jobs.job_dir(job["id"])) / job["result"]["file"], read_only=True)
     assert wb["FOIA"].max_row - 1 == n                                 # the workbook's loans = the dashboard's
+
+
+@needs_release
+def test_exact_section_applies_one_na_option_to_lender_and_sba(on):
+    """Clarification 2026-12-14: N/A Included / Excluded is a shared criterion, never permanent; the exact loan-age
+    section applies the selected option to the lender as well as the SBA benchmark (it had applied it to SBA only)."""
+    sel = GB.resolve(P9, UBB["name"], UBB["state"], UBB["cert"])
+    rows = AN.bank_data(P9, sel)[0]["rows"]
+    n_na = sum(1 for r in rows if HZ.is_na_industry(r.get("NaicsDescription")))
+    assert n_na > 0
+    out = {}
+    for na in (False, True):
+        h = crit(na=na)
+        sec = AN.exact_section(P9, sel, 350000, h)
+        assert "error" not in sec, sec.get("error")
+        assert sec["options"]["include_na"] is na
+        out[na] = sec
+        q = dict(UBB, threshold="350,000", na="1" if na else "0")
+        assert client.get("/dashboard/exact-loan-age/section", params=q).json()["options"]["include_na"] is na
+    lender = lambda s: s["lender"]["total"]["loans"] if "total" in s["lender"] else None   # noqa: E731
+    if lender(out[True]) is not None:
+        assert lender(out[True]) - lender(out[False]) == n_na
+    assert "N/A and missing NAICS excluded" in out[False]["population"]["lender"]
+    assert "N/A and missing NAICS included" in out[True]["population"]["lender"]
+    rows = None
