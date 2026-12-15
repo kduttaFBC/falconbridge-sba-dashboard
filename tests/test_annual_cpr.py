@@ -246,3 +246,27 @@ def test_kill_switch_page_has_no_annual_cpr(monkeypatch):
             assert "annual_cpr" not in page_payload(t) and 'id="acpr-card"' not in t and "annualCpr" not in t
     finally:
         clear()
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_ubb_criteria_switch_off_consistent_with_the_approved_na_display(monkeypatch):
+    """Consolidated criteria off (earlier ApprovalDate criteria), approved methodology on: the live Full-history page
+    shows the prepayment section through the approved R-5 display copy (SBA benchmark without N/A). The graph's fixed
+    population applies the same copy, so every horizon shows exactly the Full-history rates."""
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
+    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", False)
+    monkeypatch.setattr(settings, "CONSOLIDATED_CRITERIA", False)
+    clear()
+    try:
+        got = {k: dash(**({"horizon": k} if k != "full" else {}))[1] for k in ("full", "5y", "10y", "20y")}
+        full = got["full"]
+        assert "basis" not in (full["criteria"]["horizon"] or {})                  # the earlier criteria are in force
+        lb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["lender"]["rows"]}
+        sb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["benchmark"]["rows"]}
+        assert full["prepayment"]["benchmark"]["population"].endswith("other than N/A")   # the R-5 display copy
+        for k, p in got.items():
+            a = p["annual_cpr"]
+            assert all(y["bank"] == lb[y["year"]] and y["sba"] == sb[y["year"]] for y in a["years"]), k
+        assert [got[k]["annual_cpr"]["first"] for k in ("5y", "10y", "20y")] == [2022, 2017, 2007]
+    finally:
+        clear()

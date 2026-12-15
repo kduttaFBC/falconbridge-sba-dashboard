@@ -740,20 +740,30 @@ def annual_cpr_horizon(period, h):
     return hf
 
 
-def annual_cpr_population(period, sel, h, as_of=None):
+def annual_cpr_population(period, sel, h, as_of=None, live=True):
     """The prepayment section (prepayment.panel, through prepayment() above, unchanged) of the lender's full available
     history under h's criteria, with its industry-matched SBA benchmark: the fixed population of the Annual Implied CPR
     graph (C-10). The analysis horizon's window is not applied, so the figures - and the cache entry - are the same
-    under every horizon. as_of: a saved analysis's frozen AsOfDate; None = the release's. Only the panel is kept."""
+    under every horizon. as_of: a saved analysis's frozen AsOfDate; None = the release's. Only the panel is kept.
+    live: a live dashboard under the earlier criteria (consolidated switch off) shows the prepayment section through
+    the approved R-5 display copy (naics_exclusion: SBA benchmark without the N/A industry), so the same function is
+    applied here and every horizon shows what Full history shows; saved pages show the frozen confirmed section without
+    that copy, so live=False leaves it out. Consolidated criteria carry the N/A option themselves (no display copy)."""
     hf = annual_cpr_horizon(period, h)
     key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]),
-           str(as_of)) + HZ.key(hf)
+           str(as_of), bool(live)) + HZ.key(hf)
 
     def make():
         ext, lists_all = bank_data(period, sel)
         when = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
         rows = HZ.select_disclosed(ext["rows"], hf)[0]
-        return prepayment(period, rows, when, hf)
+        pp = prepayment(period, rows, when, hf)
+        if live and not HZ.is_consolidated(hf) and M.approved() and pp.get("available") and pp.get("benchmark"):
+            cfg = NX.effective_settings()
+            if cfg["benchmark_industry_match"] == "exclude_na":
+                pp = NX._prepayment(pp, rows, when, cfg, PP.release_grid(GB.periods()[period],
+                                                                       progress=lambda *_: None))[0]
+        return pp
     with _lock:
         return _lru(_acpr_cache, key, make, ACPR_CACHE)
 

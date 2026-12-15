@@ -1061,7 +1061,7 @@ def annual_cpr_saved(a):
             return {"annual_unavailable": "The Annual Implied CPR is calculated from the source release, which cannot be "
                                           "verified as this analysis's source: " + "; ".join(problems) + "."}
         return {"annual_population": AN.annual_cpr_population(c["period"], sel, horz,
-                                                              date.fromisoformat(p["criteria"]["as_of"]))}
+                                                              date.fromisoformat(p["criteria"]["as_of"]), live=False)}
     except GB.SelectionError:
         return {"annual_unavailable": "The Annual Implied CPR cannot be shown: the saved lender identity no longer "
                                       "resolves in this release."}
