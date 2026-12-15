@@ -726,6 +726,38 @@ def prepayment(period, rows, as_of, horz):
     return PP.panel(rows, as_of, PP.release_grid(GB.periods()[period], progress=lambda *_: None))
 
 
+_acpr_cache = OrderedDict()
+ACPR_CACHE = 6                         # result rows only (a few KB each); never holds an SBA source
+
+
+def annual_cpr_horizon(period, h):
+    """Rule C-10 (client approval 14 December 2026, Annual Implied CPR graph only): the Full-history horizon carrying
+    h's own criteria - consolidated criteria keep their segment, threshold and N/A option (no window, no FY2000 floor);
+    an earlier-criteria horizon gives the earlier Full history."""
+    hf = horizon(period, "full")
+    if h and HZ.is_consolidated(h):
+        hf = HZ.consolidate(hf, h["threshold"], h["segment"], h["include_na"])
+    return hf
+
+
+def annual_cpr_population(period, sel, h, as_of=None):
+    """The prepayment section (prepayment.panel, through prepayment() above, unchanged) of the lender's full available
+    history under h's criteria, with its industry-matched SBA benchmark: the fixed population of the Annual Implied CPR
+    graph (C-10). The analysis horizon's window is not applied, so the figures - and the cache entry - are the same
+    under every horizon. as_of: a saved analysis's frozen AsOfDate; None = the release's. Only the panel is kept."""
+    hf = annual_cpr_horizon(period, h)
+    key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]),
+           str(as_of)) + HZ.key(hf)
+
+    def make():
+        ext, lists_all = bank_data(period, sel)
+        when = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
+        rows = HZ.select_disclosed(ext["rows"], hf)[0]
+        return prepayment(period, rows, when, hf)
+    with _lock:
+        return _lru(_acpr_cache, key, make, ACPR_CACHE)
+
+
 def benchmark_static_pool(period, industries, horz, na_excluded=False, q4=False):
     """SBA benchmark static pool section (benchmark_analysis.py; approved 8 December 2026, Q-4 table pending only):
     SBA triangles and pooled loan-age curves from the release grid (its release cache) for the given industries (the

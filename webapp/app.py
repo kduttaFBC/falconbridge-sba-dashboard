@@ -8,6 +8,7 @@ modules. No Microsoft 365 sign-in, external distribution or hosting in this phas
 import csv
 import io
 import json
+import logging
 from datetime import date
 import re
 import hashlib
@@ -56,6 +57,7 @@ settings.check_app_data_location()
 M.validate_overrides()        # pending switch on: an invalid override stops the start-up with its reason; off: not read
 M.report()                    # one start-up line: switch states, overrides ignored
 HERE = Path(__file__).parent
+log = logging.getLogger("fbx.app")
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.globals["environment"] = settings.environment     # header / footer wording (local vs hosted)
 templates.env.globals["TRACE"] = TR.REGISTRY                      # metric traceability (documentation only)
@@ -463,7 +465,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     payload = with_loan_age(AN.compute(period, sel, t, h, exact=exact)) if h else AN.criteria_only(period, sel, t, herr)
     if M.approved() and h and not GB.HZ.is_consolidated(h):          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
-    payload = ICPR.display_payload(payload)            # R-17: display copy, after every other display transform
+    payload = ICPR.display_payload(payload, **annual_cpr_live(period, sel, h, payload))   # R-17 and Annual Implied CPR (C-10): display copy, last
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
@@ -687,7 +689,7 @@ def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str =
     loc = c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else []
     hz = b["horizon"]
     audit(user, "open_analysis", analysis=a["id"])
-    shown = ICPR.display_payload(with_loan_age(a["payload"]))   # approved loan age and R-17 from the frozen static pool; record unchanged
+    shown = ICPR.display_payload(with_loan_age(a["payload"]), **annual_cpr_saved(a))   # loan age, R-17 (frozen static pool) and Annual Implied CPR (C-10); record unchanged
     return page(request, "dashboard.html", payload=shown, data=json.dumps(shown, default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
                 saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),
@@ -1022,6 +1024,50 @@ def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
 
 
 _audit_lock = threading.Lock()
+
+
+def annual_cpr_live(period, sel, h, payload):
+    """Annual Implied CPR graph (rule C-10): its fixed population is the lender's full available history under the
+    analysis's criteria. Full history: the payload's own prepayment section is that population (nothing extra is
+    computed). A filtering horizon: analysis.annual_cpr_population (cached without the window). A failure is shown on
+    the card, never hidden."""
+    if not M.approved() or not h or payload.get("empty") or not h.get("filter"):
+        return {}
+    try:
+        return {"annual_population": AN.annual_cpr_population(period, sel, h)}
+    except Exception as e:                                             # noqa: BLE001 - shown on the card
+        log.exception("annual implied CPR population")
+        return {"annual_unavailable": f"The Annual Implied CPR could not be calculated ({type(e).__name__})."}
+
+
+def annual_cpr_saved(a):
+    """The same for a saved analysis. Full history: its frozen prepayment section is the population (frozen figures).
+    A filtering horizon: calculated on request from the source release with the saved criteria and frozen AsOfDate,
+    only when that source is provably the one the analysis was saved from (saved_source_problems, as for the other
+    on-request figures); otherwise the card states why it is not shown. Nothing is stored."""
+    p = a["payload"]
+    # the frozen criteria horizon (complete: consolidated basis, segment, threshold, N/A); the saved basis records only
+    # its kind, label and dates
+    horz = (p.get("criteria") or {}).get("horizon") or SV.basis_of(a)["horizon"]
+    if not M.approved() or p.get("empty") or not (p.get("prepayment") or {}).get("available") or not horz.get("filter"):
+        return {}
+    c = a["criteria"]
+    try:
+        sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
+                         c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
+        ext, _ = AN.bank_data(c["period"], sel)
+        problems, _ = saved_source_problems(a, c["period"], ext, GB.HZ.select_disclosed(ext["rows"], horz)[0])
+        if problems:
+            return {"annual_unavailable": "The Annual Implied CPR is calculated from the source release, which cannot be "
+                                          "verified as this analysis's source: " + "; ".join(problems) + "."}
+        return {"annual_population": AN.annual_cpr_population(c["period"], sel, horz,
+                                                              date.fromisoformat(p["criteria"]["as_of"]))}
+    except GB.SelectionError:
+        return {"annual_unavailable": "The Annual Implied CPR cannot be shown: the saved lender identity no longer "
+                                      "resolves in this release."}
+    except Exception as e:                                             # noqa: BLE001 - shown on the card
+        log.exception("annual implied CPR population (saved)")
+        return {"annual_unavailable": f"The Annual Implied CPR could not be calculated ({type(e).__name__})."}
 
 
 def saved_source_problems(a, period, ext, rows):

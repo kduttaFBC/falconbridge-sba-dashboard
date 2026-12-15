@@ -180,8 +180,8 @@ def test_version_change_is_shown_and_figures_are_not_recalculated(monkeypatch):
     # the page carries the frozen figures, unchanged; plus (approved methodology) the loan-age block and R-17 implied
     # CPR derived from the frozen static pool, display only
     assert "implied_cpr" in shown and "loan_age" in shown
-    assert {k: v for k, v in shown.items() if k not in ("loan_age", "implied_cpr")} == stored
-    assert "loan_age" not in stored and "implied_cpr" not in stored
+    assert {k: v for k, v in shown.items() if k not in ("loan_age", "implied_cpr", "annual_cpr")} == stored
+    assert "loan_age" not in stored and "implied_cpr" not in stored and "annual_cpr" not in stored
     assert SV.load(aid)["payload"] == stored
 
 

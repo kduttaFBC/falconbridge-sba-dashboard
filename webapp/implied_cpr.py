@@ -172,12 +172,16 @@ def panel(payload):
             "sba": sba}
 
 
-def display_payload(payload):
+def display_payload(payload, annual_population=None, annual_unavailable=None):
     """A shallow copy of the payload with "implied_cpr" (panel) and "annual_cpr" (annual()) for display; the given
     payload is not changed. Apply after every other display transform (loan-age block, NAICS display copy). R-17 was
     approved with the 8 December 2026 decisions and the Annual Implied CPR chart on 14 December 2026, so both follow
     the same switch: with the kill switch (FBX_APPROVED_METHODOLOGY other than "1") the payload is returned
-    unchanged."""
+    unchanged.
+    annual_population: the graph's fixed full-history prepayment section (analysis.annual_cpr_population, rule C-10).
+    Without it, the payload's own prepayment section is used only when the analysis horizon applies no window (Full
+    history: the same population); under a filtering horizon the graph is then omitted, with annual_unavailable (a
+    reason) shown instead when given - never the horizon cohort's rates."""
     from . import methodology as M
     if not M.approved():
         return payload
@@ -185,34 +189,49 @@ def display_payload(payload):
     p = panel(payload)
     if p is not None:
         out = dict(out, implied_cpr=p)
-    a = annual(payload)
+    hz = (payload.get("criteria") or {}).get("horizon") or {}
+    pop = annual_population if annual_population is not None else (
+        None if hz.get("filter") else payload.get("prepayment"))
+    a = annual(pop, hz, empty=payload.get("empty")) if pop is not None else None
     if a is not None:
         out = dict(out, annual_cpr=a)
+    elif annual_unavailable and not payload.get("empty"):
+        out = dict(out, annual_cpr={"unavailable": annual_unavailable, "title": ANNUAL_TITLE})
     return out
 
 
 # ---------------------------------------------------------------- Annual Implied CPR (client approval 2026-12-14)
-# Presentation only. The rate IS the payload's existing annual paid-in-full rate (prepayment.rates(): original amount
-# of loans paid in full in the calendar year / estimated opening balance, rules C-1 to C-3, C-7), for the bank and the
-# industry-matched SBA benchmark exactly as payload["prepayment"] holds them (the analysis's centralized criteria). Nothing
-# is recalculated, no SBA data is read, and nothing is stored, saved, audited or written to a workbook. This block only
-# selects the latest ANNUAL_YEARS calendar years and words the comparison: every difference and change below is computed
-# from the rates as displayed (percent, two decimals, half-up), so a tooltip's figures always add up on the page.
+# The rate IS the approved annual paid-in-full rate (prepayment.rates(): original amount of loans paid in full in the
+# calendar year / estimated opening balance, rules C-1 to C-3, C-7), bank and industry-matched SBA benchmark, of the
+# graph's FIXED population (rule C-10, client approval 14 December 2026): the lender's full available history under the
+# analysis's segment / threshold / N/A criteria, with no horizon window (analysis.annual_cpr_population, the unchanged
+# prepayment() calculation). The analysis horizon selects only the calendar years displayed, so a year's rate is the same
+# under every horizon. Cumulative Implied CPR (client approval 14 December 2026, geometric method) = 1 - product(1 - annual
+# rate) over the displayed years with a rate. Nothing is stored, saved, audited or written to a workbook. Every difference
+# and change is computed from the rates as displayed (percent, two decimals, half-up), so the figures add up on the page.
+# Explicit cases: a year without an opening balance has NO rate (never 0%) and is left out of the cumulative figure, which
+# then covers the years where both the bank and the SBA have a rate (stated); a year before 2006 (payoff dates incomplete
+# in the FOIA data, U-6) is never displayed; the partial reporting year is its observed rate, never annualized.
 # C-9 / U-2 (past-maturity payoffs) are not implemented: the rule set is the paid-in-full rate's.
-ANNUAL_YEARS = 10
+ANNUAL_YEARS = 10                                   # Full history, FY2000 onward and custom ranges
+HORIZON_YEARS = {"5y": 5, "10y": 10, "20y": 20}     # Last 5 / 10 / 20 years: that many calendar years
+FIRST_RELIABLE_YEAR = 2006                          # prepayment.PIF_DATES_RELIABLE_FROM
 ANNUAL_TITLE = "Annual Implied CPR"
 ANNUAL_DISCLOSURE = (
     "Annual Implied CPR is an estimated CPR proxy based on original loan amounts: the original amount of loans paid in "
-    "full during the calendar year ÷ the estimated outstanding balance at the start of that year (prior year-end "
-    "balance of original amounts: loans disbursed, less loans paid in full or charged off). Actual outstanding "
-    "principal balances and scheduled principal payments are not in the SBA FOIA data, so it is not a conventional "
-    "CPR.",
-    "It is numerically equivalent to the paid-in-full rate shown below (the same approved calculation) and follows the "
-    "same rules: every payoff counts, including payoffs at or after maturity; a loan disbursed and paid off in the same "
-    "year counts in that year's payoffs but in no starting balance; a loan with no recorded payoff or charge-off stays "
-    "in the balance.",
-    "The bank and the industry-matched SBA benchmark use identical selection criteria and the same calculation; years are "
-    "calendar years of the payoff, whatever the loan's origination year.")
+    "full during the calendar year ÷ the estimated opening balance of that year (prior year-end roll-forward of "
+    "original amounts: loans disbursed, less loans paid in full or charged off). The SBA FOIA data have no principal "
+    "balances or scheduled principal payments, so it is not a conventional CPR.",
+    "Population: the bank's full available loan history and, for the SBA benchmark, every eligible SBA 7(a) loan in the "
+    "bank's industries, with the selected loan segment and N/A option. The analysis horizon sets only the calendar years "
+    "shown, not the loans, so a year's rate is the same under every horizon.",
+    "It uses the same approved formula as the paid-in-full rate shown below (the two are equal under Full history) and "
+    "the same rules: every payoff counts, including payoffs at or after maturity; a loan disbursed and paid off in the "
+    "same year counts in that year's payoffs but in no opening balance; a loan with no recorded payoff or charge-off "
+    "stays in the balance. Years are calendar years of the payoff, whatever the loan's origination year.",
+    "Cumulative Implied CPR = 1 − product of (1 − Annual Implied CPR) over the years shown that have a rate for both the "
+    "bank and the SBA benchmark: the share of a balance that would have prepaid had it experienced each year's rate in "
+    "turn. It includes the partial year as observed (not annualized).")
 MINUS = "\u2212"
 MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                "November", "December")
@@ -241,10 +260,15 @@ def _change(who, now, before, prev_year):
     return f"{who} {'rose' if now > before else 'fell'} by {_pts(now - before)} (from {_pc(before)} in {prev_year})"
 
 
-def annual(payload):
-    """The Annual Implied CPR display block for a payload, or None (no prepayment section, or none available)."""
-    pp = payload.get("prepayment") if not payload.get("empty") else None
-    if not pp or not pp.get("available") or not (pp.get("lender") or {}).get("rows"):
+def display_years(horizon):
+    """Calendar years shown: Last 5 / 10 / 20 years -> 5 / 10 / 20; every other horizon -> ANNUAL_YEARS."""
+    return HORIZON_YEARS.get((horizon or {}).get("kind"), ANNUAL_YEARS)
+
+
+def annual(pp, horizon=None, empty=False):
+    """The Annual Implied CPR display block of a prepayment section (the graph's fixed population), or None (no
+    section, or none available). horizon: the analysis horizon, which selects the calendar years displayed only."""
+    if empty or not pp or not pp.get("available") or not (pp.get("lender") or {}).get("rows"):
         return None
     rows = pp["lender"]["rows"]
     bench = pp.get("benchmark")
@@ -252,7 +276,10 @@ def annual(payload):
     lrow = {r["year"]: r for r in rows}
     as_of = _as_date(pp.get("as_of"))
     last = rows[-1]["year"]
-    shown = [r for r in rows if r["year"] > last - ANNUAL_YEARS]
+    n_years = display_years(horizon)
+    shown = [r for r in rows if r["year"] > last - n_years and r["year"] >= FIRST_RELIABLE_YEAR]
+    if not shown:
+        return None
     years = []
     for r in shown:
         y, part, mo = r["year"], bool(r.get("partial")), r.get("months")
@@ -263,8 +290,8 @@ def annual(payload):
         diff = b - s if b is not None and s is not None else None
         sent, tip = [], []
         if b is None:
-            sent.append(f"In {span}, the bank had no estimated outstanding balance at the start of the year, so no rate "
-                        "is shown." + (f" The industry-matched SBA benchmark's Annual Implied CPR was {_pc(s)}."
+            sent.append(f"In {span}, the bank had no estimated opening balance (no loans outstanding at the start of "
+                        "the year), so it has no rate: this is not a 0% rate." + (f" The industry-matched SBA benchmark's Annual Implied CPR was {_pc(s)}."
                                        if s is not None else ""))
         elif s is None:
             sent.append(f"In {span}, the bank's Annual Implied CPR was {_pc(b)}. No SBA benchmark figure is available "
@@ -322,12 +349,50 @@ def annual(payload):
                      f"{x['year']}), shown as observed and not annualized; it is not comparable with full years.")
     if not bench:
         notes.append("SBA benchmark: " + (pp.get("benchmark_note") or "not available for this selection."))
+    if any(last - n_years < r["year"] < FIRST_RELIABLE_YEAR for r in rows):
+        notes.append(f"Years before {FIRST_RELIABLE_YEAR} are not shown: the SBA FOIA data have no paid-in-full dates "
+                     "before 2005 (earlier payoffs are dated 2005).")
     full = [x["year"] for x in years if not x["partial"]]
     return {"title": ANNUAL_TITLE, "years": years, "first": years[0]["year"], "last": years[-1]["year"],
-            "n_years": ANNUAL_YEARS, "default_year": full[-1] if full else years[-1]["year"],
-            "benchmark": bool(bench), "notes": notes,
-            "source": "Paid-in-full rate (prepayment.rates), bank and industry-matched SBA benchmark, as calculated "
-                      "for this analysis"}
+            "n_years": n_years, "horizon_kind": (horizon or {}).get("kind"),
+            "default_year": full[-1] if full else years[-1]["year"],
+            "benchmark": bool(bench), "notes": notes, "cumulative": cumulative(years, bool(bench), as_of),
+            "source": "Paid-in-full rate (prepayment.rates) of the lender's full available history under the analysis "
+                      "criteria, and of its industry-matched SBA benchmark"}
+
+
+def cumulative(years, bench, as_of):
+    """Cumulative Implied CPR (geometric; client approval 14 December 2026) over the displayed years that have a rate
+    for the bank and, when there is a benchmark, for the SBA too, so both figures cover the same years. Years without
+    a rate are left out and named (never counted as 0%); the partial year enters as observed."""
+    use = [x for x in years if x["bank"] is not None and (not bench or x["sba"] is not None)]
+    missing = [x for x in years if x not in use]
+    if not use:
+        return {"available": False, "reason": "No year shown has a rate for " +
+                ("both the bank and the SBA benchmark." if bench else "the bank.")}
+    prod = lambda key: math.prod(1.0 - x[key] for x in use)  # noqa: E731
+    b = 1.0 - prod("bank")
+    s = 1.0 - prod("sba") if bench else None
+    bs, ss = _shown(b), _shown(s)
+    diff = bs - ss if ss is not None else None
+    period = use[0]["label"] if len(use) == 1 else f"{use[0]['label']} to {use[-1]['label']}"
+    part = [x for x in use if x["partial"]]
+    text = (f"Cumulative Implied CPR, {period}: {_pc(bs)} for the bank" +
+            (f", compared with {_pc(ss)} for the industry-matched SBA benchmark ("
+             + ("the same)." if diff == 0 else f"{_pts(diff)} {'higher' if diff > 0 else 'lower'}).")
+             if ss is not None else "."))
+    notes = []
+    if part:
+        notes.append(f"{part[-1]['label']} enters as observed ({part[-1]['months']} months through {as_of:%B} "
+                     f"{as_of.day}, {part[-1]['year']}), not annualized.")
+    if missing:
+        notes.append("Not included (no rate" + (" for the bank or the SBA benchmark" if bench else "") + "): "
+                     + ", ".join(x["label"] for x in missing) + ".")
+    return {"available": True, "period": period, "first": use[0]["year"], "last": use[-1]["year"],
+            "years": [x["year"] for x in use], "missing_years": [x["year"] for x in missing],
+            "bank": b, "sba": s, "bank_text": _pc(bs), "sba_text": _pc(ss) if ss is not None else "not available",
+            "diff_pp": float(diff) if diff is not None else None, "text": text, "notes": notes,
+            "formula": "1 − product of (1 − Annual Implied CPR)"}
 
 
 def compare_rows(columns, top, as_of=None):
