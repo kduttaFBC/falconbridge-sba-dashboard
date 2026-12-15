@@ -213,9 +213,17 @@ def display_payload(payload, annual_population=None, annual_unavailable=None):
 # then covers the years where both the bank and the SBA have a rate (stated); a year before 2006 (payoff dates incomplete
 # in the FOIA data, U-6) is never displayed; the partial reporting year is its observed rate, never annualized.
 # C-9 / U-2 (past-maturity payoffs) are not implemented: the rule set is the paid-in-full rate's.
-ANNUAL_YEARS = 10                                   # Full history, FY2000 onward and custom ranges
 HORIZON_YEARS = {"5y": 5, "10y": 10, "20y": 20}     # Last 5 / 10 / 20 years: that many calendar years
+FY2000_FIRST_YEAR = 2000                            # FY2000 onward: calendar years from 2000 (before the 2006 floor)
 FIRST_RELIABLE_YEAR = 2006                          # prepayment.PIF_DATES_RELIABLE_FROM
+# Why 2006 (U-6; checked against the 30 September 2026 FOIA files, 15 December 2026): the data have no PaidInFullDate
+# before May 2005 and every earlier payoff is dated in 2005, so earlier years show almost no payoffs on an opening balance
+# that still holds those loans, and 2005 holds the payoffs of many earlier years at once.
+RELIABLE_FROM_NOTE = (
+    "Annual Implied CPR is shown from 2006, the first reliable year. The SBA FOIA data have no paid-in-full date before "
+    "May 2005: loans paid off earlier are all dated in 2005. A year before 2005 would therefore show almost no payoffs "
+    "against an opening balance that still includes loans already repaid, and 2005 would show the payoffs of many "
+    "earlier years at once. 2006 is the first year whose payoffs and opening balance are both correctly dated.")
 ANNUAL_TITLE = "Annual Implied CPR"
 ANNUAL_DISCLOSURE = (
     "Annual Implied CPR is an estimated CPR proxy based on original loan amounts: the original amount of loans paid in "
@@ -260,9 +268,20 @@ def _change(who, now, before, prev_year):
     return f"{who} {'rose' if now > before else 'fell'} by {_pts(now - before)} (from {_pc(before)} in {prev_year})"
 
 
-def display_years(horizon):
-    """Calendar years shown: Last 5 / 10 / 20 years -> 5 / 10 / 20; every other horizon -> ANNUAL_YEARS."""
-    return HORIZON_YEARS.get((horizon or {}).get("kind"), ANNUAL_YEARS)
+def display_range(horizon, first, last):
+    """(first, last) calendar years the analysis horizon asks for, before the FIRST_RELIABLE_YEAR floor; first / last =
+    the section's first and last years. Last 5 / 10 / 20 years: that many calendar years ending with the reporting
+    year; FY2000 onward: 2000 onward; a custom range: the calendar years from its start date's year to its end date's
+    year; Full history (or no horizon): every year."""
+    h = horizon or {}
+    kind = h.get("kind")
+    if kind in HORIZON_YEARS:
+        return last - HORIZON_YEARS[kind] + 1, last
+    if kind == "fy2000":
+        return FY2000_FIRST_YEAR, last
+    if kind == "custom" and h.get("start") and h.get("end"):
+        return int(str(h["start"])[:4]), min(int(str(h["end"])[:4]), last)
+    return first, last
 
 
 def annual(pp, horizon=None, empty=False):
@@ -276,9 +295,12 @@ def annual(pp, horizon=None, empty=False):
     lrow = {r["year"]: r for r in rows}
     as_of = _as_date(pp.get("as_of"))
     last = rows[-1]["year"]
-    n_years = display_years(horizon)
-    shown = [r for r in rows if r["year"] > last - n_years and r["year"] >= FIRST_RELIABLE_YEAR]
+    want_first, want_last = display_range(horizon, rows[0]["year"], last)
+    shown = [r for r in rows if max(want_first, FIRST_RELIABLE_YEAR) <= r["year"] <= want_last]
     if not shown:
+        if want_last < FIRST_RELIABLE_YEAR:
+            return {"title": ANNUAL_TITLE, "unavailable": f"The selected horizon covers {want_first}–{want_last}, "
+                    f"before {FIRST_RELIABLE_YEAR}. " + RELIABLE_FROM_NOTE}
         return None
     years = []
     for r in shown:
@@ -349,12 +371,12 @@ def annual(pp, horizon=None, empty=False):
                      f"{x['year']}), shown as observed and not annualized; it is not comparable with full years.")
     if not bench:
         notes.append("SBA benchmark: " + (pp.get("benchmark_note") or "not available for this selection."))
-    if any(last - n_years < r["year"] < FIRST_RELIABLE_YEAR for r in rows):
-        notes.append(f"Years before {FIRST_RELIABLE_YEAR} are not shown: the SBA FOIA data have no paid-in-full dates "
-                     "before 2005 (earlier payoffs are dated 2005).")
+    if want_first < FIRST_RELIABLE_YEAR:
+        notes.append(f"Years before {FIRST_RELIABLE_YEAR} are not shown, so the years shown and the Cumulative Implied "
+                     f"CPR start in {years[0]['year']}. " + RELIABLE_FROM_NOTE)
     full = [x["year"] for x in years if not x["partial"]]
     return {"title": ANNUAL_TITLE, "years": years, "first": years[0]["year"], "last": years[-1]["year"],
-            "n_years": n_years, "horizon_kind": (horizon or {}).get("kind"),
+            "n_years": len(years), "requested": [want_first, want_last], "horizon_kind": (horizon or {}).get("kind"),
             "default_year": full[-1] if full else years[-1]["year"],
             "benchmark": bool(bench), "notes": notes, "cumulative": cumulative(years, bool(bench), as_of),
             "source": "Paid-in-full rate (prepayment.rates) of the lender's full available history under the analysis "

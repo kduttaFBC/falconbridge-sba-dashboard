@@ -4,7 +4,8 @@ analysis.annual_cpr_population, rule C-10).
 The rate is the approved annual paid-in-full rate (prepayment.rates: original amount paid in full in the calendar
 year / estimated opening balance) of a FIXED population: the lender's full available history under the analysis's
 segment / threshold / N/A criteria, and its industry-matched SBA benchmark. The analysis horizon selects only the
-calendar years shown (Last 5 / 10 / 20 years: that many years; otherwise 10), so a year's rate is identical under every
+calendar years shown (Last 5 / 10 / 20 years: that many years; FY2000 onward: from 2000; a custom range: its
+calendar years; Full history: every year; never before 2006), so a year's rate is identical under every
 horizon. Cumulative Implied CPR = 1 - product(1 - annual rate) over the shown years with a rate for both sides.
 Checked here: identity with the approved calculation; displayed years; partial year (observed, not annualized); missing
 rates (never 0%) vs genuine zeros; pre-2006 years never shown; cross-horizon consistency; independent spot values for
@@ -41,7 +42,11 @@ def sec(bank, sba=None, as_of="2026-09-30", note=None):
             "benchmark": {"rows": sba} if sba is not None else None, "benchmark_note": note}
 
 
-HZ5, HZ10, HZ20, FULL = ({"kind": k, "filter": k != "full"} for k in ("5y", "10y", "20y", "full"))
+HZ5, HZ10, HZ20, FULL, FY = ({"kind": k, "filter": k != "full"} for k in ("5y", "10y", "20y", "full", "fy2000"))
+
+
+def custom(start, end):
+    return {"kind": "custom", "filter": True, "start": start, "end": end}
 
 
 @pytest.fixture
@@ -53,6 +58,10 @@ BANK = [row(y, 0.10 + (y - 2000) / 1000) for y in range(2000, 2026)] + [row(2026
 SBA = [row(y, 0.12) for y in range(2000, 2026)] + [row(2026, 0.0751, True, 9)]
 
 
+def by_year(y):
+    return {r["year"]: r["pif_rate"] for r in BANK}[y]
+
+
 def y_partial(a):
     return [y for y in a["years"] if y["partial"]][0]
 
@@ -61,14 +70,58 @@ def y_partial(a):
 def test_horizon_selects_only_the_years_shown_and_rates_are_the_sections_own(approved):
     s = sec(BANK, SBA)
     by = {r["year"]: r["pif_rate"] for r in BANK}
-    out = {k: I.annual(s, h) for k, h in (("5", HZ5), ("10", HZ10), ("20", HZ20), ("full", FULL))}
-    assert [y["year"] for y in out["5"]["years"]] == list(range(2022, 2027))
-    assert [y["year"] for y in out["10"]["years"]] == list(range(2017, 2027)) == [y["year"] for y in out["full"]["years"]]
-    assert [y["year"] for y in out["20"]["years"]] == list(range(2007, 2027))
-    for a in out.values():                                   # identity: the same floats under every horizon
-        assert all(y["bank"] is by[y["year"]] for y in a["years"])
-    assert I.annual(s, {"kind": "custom", "filter": True})["n_years"] == 10
-    assert I.annual(s, {"kind": "fy2000", "filter": True})["n_years"] == 10
+    out = {k: I.annual(s, h) for k, h in (("5", HZ5), ("10", HZ10), ("20", HZ20), ("full", FULL), ("fy", FY),
+                                           ("c", custom("2010-03-01", "2015-06-30")), ("none", None))}
+    span = {"5": (2022, 2026), "10": (2017, 2026), "20": (2007, 2026), "full": (2006, 2026), "fy": (2006, 2026),
+            "c": (2010, 2015), "none": (2006, 2026)}
+    for k, a in out.items():
+        assert [y["year"] for y in a["years"]] == list(range(span[k][0], span[k][1] + 1)), k
+        assert a["n_years"] == span[k][1] - span[k][0] + 1
+        assert all(y["bank"] is by[y["year"]] for y in a["years"])      # identity: the same floats under every horizon
+        assert a["cumulative"]["years"] == [y["year"] for y in a["years"]]   # the cumulative covers the years shown
+    assert out["fy"]["requested"] == [2000, 2026] and out["full"]["requested"] == [2000, 2026]
+    assert out["c"]["requested"] == [2010, 2015] and out["c"]["cumulative"]["period"] == "2010 to 2015"
+
+
+def test_every_horizon_shows_its_own_calendar_years_and_cumulative(approved):
+    """Each horizon option controls the years shown and its Cumulative Implied CPR; the annual rates of overlapping
+    years are identical (same object) whatever the horizon."""
+    s = sec(BANK, SBA)
+    hs = {"5y": HZ5, "10y": HZ10, "20y": HZ20, "full": FULL, "fy2000": FY, "c-early": custom("1995-01-01", "2008-12-31"),
+          "c-mid": custom("2012-07-15", "2019-02-01"), "c-now": custom("2024-01-01", "2026-09-30"),
+          "c-one": custom("2020-05-01", "2020-11-30")}
+    got = {k: I.annual(s, h) for k, h in hs.items()}
+    assert (got["c-early"]["first"], got["c-early"]["last"]) == (2006, 2008)
+    assert (got["c-mid"]["first"], got["c-mid"]["last"]) == (2012, 2019)
+    assert [y["label"] for y in got["c-now"]["years"]] == ["2024", "2025", "2026 (Jan–Sep)"]
+    assert got["c-one"]["cumulative"]["period"] == "2020" and math.isclose(got["c-one"]["cumulative"]["bank"], by_year(2020), abs_tol=1e-15)
+    seen = {}
+    for k, a in got.items():
+        for y in a["years"]:
+            assert seen.setdefault(y["year"], (y["bank"], y["sba"], y["bank_text"], y["sba_text"])) == \
+                (y["bank"], y["sba"], y["bank_text"], y["sba_text"]), (k, y["year"])
+        cu, yrs = a["cumulative"], a["years"]
+        assert cu["bank"] == 1 - math.prod(1 - y["bank"] for y in yrs) and cu["sba"] == 1 - math.prod(1 - y["sba"] for y in yrs)
+    cums = {k: got[k]["cumulative"]["bank"] for k in ("5y", "10y", "20y", "full")}
+    assert cums["5y"] < cums["10y"] < cums["20y"] < cums["full"] == got["fy2000"]["cumulative"]["bank"]
+
+
+def test_2006_limit_disclosed_whenever_the_horizon_reaches_before_it(approved):
+    s = sec(BANK, SBA)
+    for h in (FULL, FY, custom("1995-01-01", "2008-12-31")):
+        notes = I.annual(s, h)["notes"]
+        hit = [n for n in notes if n.startswith("Years before 2006 are not shown")]
+        assert len(hit) == 1 and I.RELIABLE_FROM_NOTE in hit[0], h
+        assert "no paid-in-full date before May 2005" in hit[0] and "2006 is the first year" in hit[0]
+    for h in (HZ5, HZ10, HZ20, custom("2010-01-01", "2012-12-31")):
+        assert not any("Years before 2006" in n for n in I.annual(s, h)["notes"]), h
+    # a custom range that ends before 2006: no year can be shown; the card says why (never an empty chart, never 0%)
+    un = I.annual(s, custom("1995-01-01", "2004-12-31"))
+    assert un == {"title": "Annual Implied CPR",
+                  "unavailable": "The selected horizon covers 1995–2004, before 2006. " + I.RELIABLE_FROM_NOTE}
+    p = I.display_payload({"criteria": {"horizon": custom("1995-01-01", "2004-12-31")}, "prepayment": sec(BANK, SBA)},
+                          annual_population=s)
+    assert p["annual_cpr"] == un
 
 
 def test_years_before_2006_are_never_shown(approved):
@@ -179,12 +232,14 @@ def dash(**extra):
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
 def test_ubb_horizons_consistent_and_independently_recomputed(released):
-    got = {k: dash(**({"horizon": k} if k != "full" else {})) for k in ("full", "5y", "10y", "20y")}
+    got = {k: dash(**({"horizon": k} if k != "full" else {})) for k in ("full", "fy2000", "5y", "10y", "20y")}
+    got["custom"] = dash(horizon="custom", hstart="2003-01-01", hend="2012-06-30")
     t, full = got["full"]
     assert 'id="acpr-card"' in t and t.index('id="acpr-card"') < t.index("Prepayments, liquidations and loss severity by year")
     lb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["lender"]["rows"]}
     sb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["benchmark"]["rows"]}
-    span = {"full": (2017, 2026), "5y": (2022, 2026), "10y": (2017, 2026), "20y": (2007, 2026)}
+    span = {"full": (2006, 2026), "fy2000": (2006, 2026), "5y": (2022, 2026), "10y": (2017, 2026), "20y": (2007, 2026),
+            "custom": (2006, 2012)}
     for k, (_, p) in got.items():
         a = p["annual_cpr"]
         assert (a["first"], a["last"]) == span[k]
@@ -196,8 +251,11 @@ def test_ubb_horizons_consistent_and_independently_recomputed(released):
     # independent recomputation from the FOIA files (14 December 2026; default criteria: Total, N/A excluded):
     # annual 2005-2026 bank and SBA equal at two decimals (44 values); geometric cumulative below
     cum = {k: (p["annual_cpr"]["cumulative"]["bank_text"], p["annual_cpr"]["cumulative"]["sba_text"]) for k, (_, p) in got.items()}
-    assert cum["5y"] == ("56.89%", "47.57%") and cum["10y"] == ("82.49%", "73.60%") == cum["full"]
-    assert cum["20y"] == ("92.43%", "90.57%")
+    assert cum["5y"] == ("56.89%", "47.57%") and cum["10y"] == ("82.49%", "73.60%")
+    assert cum["20y"] == ("92.43%", "90.57%") and cum["full"] == ("94.31%", "92.22%") == cum["fy2000"]
+    assert cum["custom"] == ("49.58%", "52.57%")
+    for k in ("full", "fy2000", "custom"):                    # the 2006 limit is disclosed with its reason
+        assert any(I.RELIABLE_FROM_NOTE in n for n in got[k][1]["annual_cpr"]["notes"]), k
     by = {y["year"]: y for y in got["10y"][1]["annual_cpr"]["years"]}
     assert (by[2025]["bank_text"], by[2025]["sba_text"]) == ("14.64%", "11.78%")
     assert (by[2026]["bank_text"], by[2026]["sba_text"], by[2026]["label"]) == ("9.21%", "7.51%", "2026 (Jan–Sep)")
@@ -234,6 +292,24 @@ def test_ubb_saved_analysis_reproduces_live(released, monkeypatch):
     r = client.get(f"/analyses/{aid}")
     un = page_payload(r.text)["annual_cpr"]
     assert r.status_code == 200 and un["unavailable"].endswith("source file changed.") and SV.load(aid) == rec
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+@pytest.mark.parametrize("form,span", [({"horizon": "fy2000"}, (2006, 2026)), ({"horizon": "full"}, (2006, 2026)),
+                                       ({"horizon": "custom", "hstart": "2015-07-01", "hend": "2026-09-30"}, (2015, 2026))])
+def test_ubb_saved_analysis_keeps_its_horizon_years(released, form, span):
+    q = {"hstart": form.get("hstart", ""), "hend": form.get("hend", "")}
+    live = dash(**({k: v for k, v in form.items()} if form["horizon"] != "full" else {}))[1]["annual_cpr"]
+    s = client.post("/analyses", data={"token": A.FORM_TOKEN, "period": P, "threshold": "350000", **UBB, **form, **q},
+                    follow_redirects=False)
+    assert s.status_code == 303, s.text[:500]
+    aid = s.headers["location"].rsplit("/", 1)[1]
+    rec = SV.load(aid)
+    r = client.get(f"/analyses/{aid}")
+    got = page_payload(r.text)
+    assert r.status_code == 200 and got["criteria"]["horizon"]["kind"] == form["horizon"]
+    assert (got["annual_cpr"]["first"], got["annual_cpr"]["last"]) == span and got["annual_cpr"] == live
+    assert SV.load(aid) == rec
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
