@@ -34,6 +34,21 @@ def _industries_digest(payload):
     return {"count": len(names), "sha256": hashlib.sha256("\n".join(names).encode()).hexdigest()} if names else None
 
 
+# Consolidated selection criteria (§9.12, client approval 2026-12-14) carried by a frozen horizon. The stored basis
+# keeps its format (so any version of the application, including the previous production release, opens and checks a
+# record exactly as before); basis_of() completes the horizon IN MEMORY from the analysis's own frozen figures, so
+# everything rebuilt from a saved analysis (Compare, drill-downs, the By-industry year, audit downloads, wording) uses
+# the analysis's own criteria. Analyses with the earlier (ApprovalDate) criteria have none and are unchanged.
+CRITERIA_KEYS = ("basis", "segment", "threshold", "include_na")
+
+
+def criteria_of(h):
+    """The consolidated criteria of a frozen horizon dict, or {} for the earlier criteria (or no horizon)."""
+    if h and h.get("basis") == "disbursement":
+        return {k: h.get(k) for k in CRITERIA_KEYS}
+    return {}
+
+
 def basis(payload, selection=None):
     """The analytical basis of a frozen dashboard payload (pure: reads the payload only)."""
     c = payload.get("criteria") or {}
@@ -99,11 +114,14 @@ def save(owner, payload, job_id, view, selection=None):
 
 
 def basis_of(a):
-    """The recorded basis, or (analysis saved before Step 7) one derived in memory from its frozen payload. The file
-    is never rewritten."""
-    if a.get("basis"):
-        return a["basis"]
-    return basis(a.get("payload") or {"criteria": a.get("criteria") or {}})
+    """The recorded basis, or (analysis saved before Step 7) one derived in memory from its frozen payload, with the
+    horizon completed by the consolidated criteria of the frozen payload when it has them. The file is never
+    rewritten and integrity() still checks the stored basis against its own figures."""
+    b = a["basis"] if a.get("basis") else basis(a.get("payload") or {"criteria": a.get("criteria") or {}})
+    hz = b.get("horizon") or {}
+    missing = {k: v for k, v in criteria_of(((a.get("payload") or {}).get("criteria") or {}).get("horizon")).items()
+               if k not in hz}
+    return dict(b, horizon=dict(hz, **missing)) if missing else b
 
 
 def integrity(a, job=None):
