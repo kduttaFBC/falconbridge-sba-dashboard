@@ -235,8 +235,14 @@ def sba_selection(period, h, floor=False):
     return t, idx, dis
 
 
-_sba_cache = OrderedDict()
-SBA_CACHE = 3                          # one of each kind (the last analysis); the release table itself is mapped
+# One bounded LRU per kind (release R-2026-12-14 correction): with a single shared 3-entry cache, the per-lender "pp"
+# grids of dashboards and audit downloads for other lenders evicted the release-wide "bench" / "bsp" sources, which were
+# then rebuilt under _lock on the next request (cand8c / cand8r: LenderBusy 503s). Keys are unchanged - release period,
+# kind, the complete criteria horizon (HZ.key: window, basis, segment, threshold, N/A) and, for "pp", the lender's
+# industries - so an entry is only ever reused for exactly the same release and criteria. Measured retained sizes
+# (UBB, Full history): bench 19.2 MiB, bsp 6.0 MiB, pp 6.2 MiB; worst case about 78 MiB in all.
+_sba_cache = {"bench": OrderedDict(), "bsp": OrderedDict(), "pp": OrderedDict()}
+SBA_CACHE = {"bench": 2, "bsp": 2, "pp": 4}  # the release table itself is mapped
 
 
 def sba_source(period, h, kind, industries=None):
@@ -254,7 +260,7 @@ def sba_source(period, h, kind, industries=None):
         t, idx, _ = sba_selection(period, h)
         return SS.bsp_grid(t, idx)
     key = (period, kind) + HZ.key(h) + ((tuple(industries),) if industries is not None else ())
-    return _lru(_sba_cache, key, make, SBA_CACHE)
+    return _lru(_sba_cache[kind], key, make, SBA_CACHE[kind])
 
 
 def bench_data(period, threshold, h=None):

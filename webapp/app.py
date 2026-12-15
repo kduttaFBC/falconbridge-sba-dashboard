@@ -1161,7 +1161,9 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
         if section in ("eligibility", "benchmark"):
             labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
             cons = GB.HZ.is_consolidated(horz)    # §9.12: the benchmark of the same criteria, Full history included
-            tabs = GB.B.tables(AN.bench_data(period, threshold, horz if (filt or cons) else None), labels, as_of.year)
+            with AN._lock:                        # every SBA source is built under the analysis lock
+                bdata = AN.bench_data(period, threshold, horz if (filt or cons) else None)
+            tabs = GB.B.tables(bdata, labels, as_of.year)
         release = None
         if section == "prepayment" and (payload.get("prepayment") or {}).get("benchmark"):
             if GB.HZ.is_consolidated(horz):       # the SBA grid of the same criteria, as on the dashboard
