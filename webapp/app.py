@@ -465,7 +465,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     payload = with_loan_age(AN.compute(period, sel, t, h, exact=exact)) if h else AN.criteria_only(period, sel, t, herr)
     if M.approved() and h and not GB.HZ.is_consolidated(h):          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
-    payload = ICPR.display_payload(payload, **annual_cpr_live(period, sel, h, payload))   # R-17 and Annual Implied CPR (C-10): display copy, last
+    payload = ICPR.display_payload(payload)   # R-17 and Annual Implied CPR (C-12: the page's own prepayment section): display copy, last
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
@@ -689,7 +689,7 @@ def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str =
     loc = c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else []
     hz = b["horizon"]
     audit(user, "open_analysis", analysis=a["id"])
-    shown = ICPR.display_payload(with_loan_age(a["payload"]), **annual_cpr_saved(a))   # loan age, R-17 (frozen static pool) and Annual Implied CPR (C-10); record unchanged
+    shown = ICPR.display_payload(with_loan_age(a["payload"]))   # loan age, R-17 (frozen static pool) and Annual Implied CPR (C-12: frozen prepayment section); record unchanged
     return page(request, "dashboard.html", payload=shown, data=json.dumps(shown, default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
                 saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),

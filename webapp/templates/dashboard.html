@@ -742,9 +742,9 @@
       return;
     }
     const Y = A_.years, CU = A_.average;
-    document.getElementById("acpr-sub").textContent = `${Y[0].label}–${Y[Y.length - 1].label} · calendar year of payoff · full loan history · estimated CPR proxy (original loan amounts)`;
-    document.getElementById("acpr-lead").textContent = `Share of each year's estimated opening balance that was paid off during the year: ${C.bank_name}'s full loan history and ` +
-      (A_.benchmark ? "the industry-matched SBA benchmark (SBA 7(a) loans in the bank's industries, the same loan segment and N/A option). The analysis horizon sets the years shown, not the loans." : "no SBA benchmark for this selection.");
+    document.getElementById("acpr-sub").textContent = `${Y[0].label}–${Y[Y.length - 1].label} · calendar year of payoff · loans in the analysis horizon · estimated CPR proxy (original loan amounts)`;
+    document.getElementById("acpr-lead").textContent = `Share of each year's estimated opening balance that was paid off during the year: ${C.bank_name}'s loans in the analysis horizon (the same loans as the paid-in-full rate chart below) and ` +
+      (A_.benchmark ? "the industry-matched SBA benchmark (SBA 7(a) loans in the bank's industries in the same horizon, the same loan segment and N/A option)." : "no SBA benchmark for this selection.");
     document.getElementById("acpr-cum").innerHTML = !CU.available ? `<strong>Average Implied CPR</strong><p class="muted">${esc(CU.reason)}</p>` + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join("") :
       `<strong>Average Implied CPR, ${esc(CU.period)}</strong> <span class="muted">${esc(CU.formula)}, N = ${CU.n}</span>` +
       `<div class="acpr-tiles"><div><span class="muted">${esc(C.bank_name)}</span><strong style="color:${BLUE}">${esc(CU.bank_text)}</strong></div>` +

@@ -178,10 +178,9 @@ def display_payload(payload, annual_population=None, annual_unavailable=None):
     approved with the 8 December 2026 decisions and the Annual Implied CPR chart on 14 December 2026, so both follow
     the same switch: with the kill switch (FBX_APPROVED_METHODOLOGY other than "1") the payload is returned
     unchanged.
-    annual_population: the graph's fixed full-history prepayment section (analysis.annual_cpr_population, rule C-10).
-    Without it, the payload's own prepayment section is used only when the analysis horizon applies no window (Full
-    history: the same population); under a filtering horizon the graph is then omitted, with annual_unavailable (a
-    reason) shown instead when given - never the horizon cohort's rates."""
+    The graph's population is the payload's own prepayment section, the loans of the analysis horizon shown in the
+    paid-in-full rate chart (rule C-12, client decision 15 December 2026, replacing the fixed full-history population
+    of C-10). annual_population / annual_unavailable: an explicit section or reason (tests; no route passes them)."""
     from . import methodology as M
     if not M.approved():
         return payload
@@ -190,8 +189,7 @@ def display_payload(payload, annual_population=None, annual_unavailable=None):
     if p is not None:
         out = dict(out, implied_cpr=p)
     hz = (payload.get("criteria") or {}).get("horizon") or {}
-    pop = annual_population if annual_population is not None else (
-        None if hz.get("filter") else payload.get("prepayment"))
+    pop = annual_population if annual_population is not None else payload.get("prepayment")
     a = annual(pop, hz, empty=payload.get("empty")) if pop is not None else None
     if a is not None:
         out = dict(out, annual_cpr=a)
@@ -203,10 +201,9 @@ def display_payload(payload, annual_population=None, annual_unavailable=None):
 # ---------------------------------------------------------------- Annual Implied CPR (client approval 2026-12-14)
 # The rate IS the approved annual paid-in-full rate (prepayment.rates(): original amount of loans paid in full in the
 # calendar year / estimated opening balance, rules C-1 to C-3, C-7), bank and industry-matched SBA benchmark, of the
-# graph's FIXED population (rule C-10, client approval 14 December 2026): the lender's full available history under the
-# analysis's segment / threshold / N/A criteria, with no horizon window (analysis.annual_cpr_population, the unchanged
-# prepayment() calculation). The analysis horizon selects only the calendar years displayed, so a year's rate is the same
-# under every horizon. Average Implied CPR (client requirement 15 December 2026, rule C-11; replaces the Cumulative Implied
+# page's own prepayment section (rule C-12, client decision 15 December 2026, replacing the full-history population of
+# C-10): the loans of the analysis horizon under its segment / threshold / N/A criteria, exactly the rates of the
+# paid-in-full rate chart. The horizon also selects the calendar years displayed. Average Implied CPR (client requirement 15 December 2026, rule C-11; replaces the Cumulative Implied
 # CPR of 14 December) = 1 - [product(1 - annual rate)]^(1/N) over the N COMPLETED calendar years of the horizon with a
 # rate (owner decision 15 December 2026: the partial reporting year is shown, never averaged; a custom range averages the
 # whole calendar years inside it). Nothing is stored, saved, audited or written to a workbook. Every difference
@@ -232,13 +229,14 @@ ANNUAL_DISCLOSURE = (
     "full during the calendar year ÷ the estimated opening balance of that year (prior year-end roll-forward of "
     "original amounts: loans disbursed, less loans paid in full or charged off). The SBA FOIA data have no principal "
     "balances or scheduled principal payments, so it is not a conventional CPR.",
-    "Population: the bank's full available loan history and, for the SBA benchmark, every eligible SBA 7(a) loan in the "
-    "bank's industries, with the selected loan segment and N/A option. The analysis horizon sets only the calendar years "
-    "shown, not the loans, so a year's rate is the same under every horizon.",
-    "It uses the same approved formula as the paid-in-full rate shown below (the two are equal under Full history) and "
-    "the same rules: every payoff counts, including payoffs at or after maturity; a loan disbursed and paid off in the "
-    "same year counts in that year's payoffs but in no opening balance; a loan with no recorded payoff or charge-off "
-    "stays in the balance. Years are calendar years of the payoff, whatever the loan's origination year.",
+    "Population: the same loans as the paid-in-full rate chart below: the bank's loans first disbursed within the "
+    "analysis horizon and, for the SBA benchmark, the eligible SBA 7(a) loans in the bank's industries in the same "
+    "horizon, with the selected loan segment and N/A option. Under a shorter horizon only recent loans count, so early "
+    "years can show low rates or no rate (no opening balance).",
+    "It is the paid-in-full rate shown below, year for year, with the same rules: every payoff counts, including "
+    "payoffs at or after maturity; a loan disbursed and paid off in the same year counts in that year's payoffs but in "
+    "no opening balance; a loan with no recorded payoff or charge-off stays in the balance. Years are calendar years of "
+    "the payoff, whatever the loan's origination year.",
     "Average Implied CPR = 1 − [product of (1 − Annual Implied CPR)]^(1/N) over the N completed calendar years of the "
     "selected horizon that have a rate for both the bank and the SBA benchmark: the constant annual rate that, applied "
     "every year, gives the same overall payoff as the years' rates in turn. The partial reporting year is shown on the "
@@ -426,8 +424,8 @@ def annual(pp, horizon=None, empty=False):
             "benchmark": bool(bench), "notes": notes,
             "average": average(years, bool(bench), as_of, avg_last - avg_first + 1
                                if (horizon or {}).get("kind") in (*HORIZON_YEARS, "custom") else None),
-            "source": "Paid-in-full rate (prepayment.rates) of the lender's full available history under the analysis "
-                      "criteria, and of its industry-matched SBA benchmark"}
+            "source": "Paid-in-full rate (prepayment.rates) of the analysis's prepayment section: the lender's loans in "
+                      "the analysis horizon under its criteria, and its industry-matched SBA benchmark"}
 
 
 def average(years, bench, as_of, wanted=None):

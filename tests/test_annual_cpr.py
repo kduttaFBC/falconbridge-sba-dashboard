@@ -73,8 +73,9 @@ def geo(rates):
     return 1 - math.prod(1 - r for r in rates) ** (1 / len(rates))
 
 
-def test_client_example_average_implied_cpr_16_13():
-    """Client example (15 December 2026): UBB 2021-2025 annual rates -> Average Implied CPR 16.13%."""
+def test_average_formula_on_the_clients_worked_arithmetic():
+    """The geometric average on the client's worked arithmetic of 15 December 2026 (five rates -> 16.13%). The client
+    later withdrew it as a UBB reference value (it used full-history rates; rule C-12 uses the horizon's loans)."""
     rates = [0.1261, 0.1413, 0.1698, 0.2198, 0.1464]
     a = I.annual(sec([row(2021 + i, r) for i, r in enumerate(rates)], [row(2021 + i, .1) for i in range(5)],
                      as_of="2025-12-31"), HZ5)["average"]
@@ -238,19 +239,23 @@ def test_wording_never_claims_a_principal_balance(approved):
 
 
 def test_display_payload_rules(monkeypatch):
+    """Rule C-12 (client decision 15 December 2026): the graph uses the payload's own prepayment section, the loans of
+    the analysis horizon, under every horizon (it replaced the fixed full-history population of C-10)."""
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     full = {"criteria": {"horizon": FULL}, "prepayment": sec(BANK, SBA)}
     assert I.display_payload(full)["annual_cpr"]["years"][-1]["year"] == 2026          # Full history: own section
-    filt = {"criteria": {"horizon": HZ5}, "prepayment": sec(BANK, SBA)}
-    assert "annual_cpr" not in I.display_payload(filt)                                 # never the horizon cohort
-    shown = I.display_payload(filt, annual_population=sec(BANK, SBA))
-    assert [y["year"] for y in shown["annual_cpr"]["years"]] == list(range(2021, 2027)) and "annual_cpr" not in filt
-    un = I.display_payload(filt, annual_unavailable="Reason.")
+    own = sec([row(y, 0.05) for y in range(2021, 2026)] + [row(2026, 0.03, True, 9)],
+              [row(y, 0.07) for y in range(2021, 2026)] + [row(2026, 0.04, True, 9)])
+    filt = {"criteria": {"horizon": HZ5}, "prepayment": own}
+    shown = I.display_payload(filt)["annual_cpr"]                                     # the horizon cohort's own rates
+    assert [y["year"] for y in shown["years"]] == list(range(2021, 2027)) and all(
+        y["bank"] == (0.03 if y["partial"] else 0.05) for y in shown["years"]) and "annual_cpr" not in filt
+    un = I.display_payload({"criteria": {"horizon": HZ5}}, annual_unavailable="Reason.")
     assert un["annual_cpr"] == {"unavailable": "Reason.", "title": "Annual Implied CPR"}
     for x in ({"empty": True}, {"criteria": {}}, {"prepayment": None}, {"prepayment": {"available": False}}):
         assert I.display_payload(x) is x
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", False)
-    assert I.display_payload(full, annual_population=sec(BANK, SBA)) is full
+    assert I.display_payload(full) is full
 
 
 # ---------------------------------------------------------------- 2. real release (United Business Bank)
@@ -280,49 +285,65 @@ def dash(**extra):
     return r.text, page_payload(r.text)
 
 
+def own_rates(p):
+    """{year: (bank, sba)} of a page's own prepayment section (the paid-in-full rate chart)."""
+    pp = p["prepayment"]
+    sb = {x["year"]: x["pif_rate"] for x in (pp.get("benchmark") or {}).get("rows", [])}
+    return {x["year"]: (x["pif_rate"], sb.get(x["year"])) for x in pp["lender"]["rows"]}
+
+
+def assert_card_is_the_sections(p, k):
+    """Rule C-12: every year of the card is the page's paid-in-full rate (same floats), and the Average Implied CPR is
+    1 - [product(1 - r)]^(1/N) over its completed years with a rate for both sides."""
+    own, a = own_rates(p), p["annual_cpr"]
+    for y in a["years"]:
+        assert (y["bank"], y["sba"]) == own[y["year"]], (k, y["year"])
+    av, bench = a["average"], a["benchmark"]
+    assert bench == bool(p["prepayment"].get("benchmark")), k          # no SBA section: a bank-only card, stated
+    use = [y for y in a["years"] if y["in_average"] and y["bank"] is not None and (not bench or y["sba"] is not None)]
+    assert av["years"] == [y["year"] for y in use] and av["n"] == len(use), k
+    assert av["bank"] == 1 - math.prod(1 - y["bank"] for y in use) ** (1 / len(use)), k
+    assert av["sba"] == (1 - math.prod(1 - y["sba"] for y in use) ** (1 / len(use)) if bench else None), k
+
+
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
-def test_ubb_horizons_consistent_and_independently_recomputed(released):
+def test_ubb_card_uses_the_horizon_loans_of_the_paid_in_full_chart(released):
     got = {k: dash(**({"horizon": k} if k != "full" else {})) for k in ("full", "fy2000", "5y", "10y", "20y")}
     got["custom"] = dash(horizon="custom", hstart="2003-01-01", hend="2012-06-30")
     t, full = got["full"]
     assert 'id="acpr-card"' in t and t.index('id="acpr-card"') < t.index("Prepayments, liquidations and loss severity by year")
-    lb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["lender"]["rows"]}
-    sb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["benchmark"]["rows"]}
     span = {"full": (2006, 2026), "fy2000": (2006, 2026), "5y": (2021, 2026), "10y": (2016, 2026), "20y": (2006, 2026),
             "custom": (2006, 2011)}
     for k, (_, p) in got.items():
-        a = p["annual_cpr"]
-        assert (a["first"], a["last"]) == span[k]
-        for y in a["years"]:                     # every horizon: the Full-history (fixed population) rates, exactly
-            assert y["bank"] == lb[y["year"]] and y["sba"] == sb[y["year"]], (k, y["year"])
-    # the other sections keep the horizon: Last 5 years prepayment section = the 2021-10 to 2026-09 cohort
-    p5 = {x["year"]: x["pif_rate"] for x in got["5y"][1]["prepayment"]["lender"]["rows"]}
-    assert round(p5[2025] * 100, 4) == 5.9415 and round(lb[2025] * 100, 4) == 14.6367
-    # independent recomputation from the FOIA files (14 December 2026; default criteria: Total, N/A excluded):
-    # annual 2005-2026 bank and SBA equal at two decimals (44 values); Average Implied CPR (completed years) below
-    avg = {k: (p["annual_cpr"]["average"]["bank_text"], p["annual_cpr"]["average"]["sba_text"]) for k, (_, p) in got.items()}
-    assert avg["5y"] == ("16.13%", "13.41%")                                  # the client's example (15 December 2026)
-    assert got["5y"][1]["annual_cpr"]["average"]["period"] == "2021 to 2025"
-    assert avg["10y"] == ("16.21%", "12.93%") and avg["custom"] == ("9.98%", "10.33%")
-    assert avg["20y"] == ("12.93%", "11.64%") == avg["full"] == avg["fy2000"]
+        assert (p["annual_cpr"]["first"], p["annual_cpr"]["last"]) == span[k], k
+        assert_card_is_the_sections(p, k)
+    # Last 5 years: the 2021-10 to 2026-09 cohort; 2021 has no opening balance (no rate, named, not 0%), 2022 is 0.00%
+    by5 = {y["year"]: y for y in got["5y"][1]["annual_cpr"]["years"]}
+    assert by5[2021]["bank"] is None and by5[2022]["bank_text"] == "0.00%" and round(by5[2025]["bank"] * 100, 4) == 5.9415
+    av = {k: (p["annual_cpr"]["average"]["bank_text"], p["annual_cpr"]["average"]["sba_text"], p["annual_cpr"]["average"]["n"])
+          for k, (_, p) in got.items()}
+    assert av["5y"] == ("5.19%", "5.59%", 4) and got["5y"][1]["annual_cpr"]["average"]["missing_years"] == [2021]
+    assert av["10y"] == ("13.29%", "9.21%", 9) and av["20y"] == ("11.17%", "10.07%", 19)
+    assert av["full"] == ("12.93%", "11.64%", 20)
+    by10 = {y["year"]: y for y in got["full"][1]["annual_cpr"]["years"]}            # Full history: the full-history rates
+    assert (by10[2025]["bank_text"], by10[2025]["sba_text"]) == ("14.64%", "11.78%")
+    assert (by10[2026]["bank_text"], by10[2026]["sba_text"], by10[2026]["label"]) == ("9.21%", "7.51%", "2026 (Jan–Sep)")
+    by20 = {y["year"]: y for y in got["20y"][1]["annual_cpr"]["years"]}            # the owner's screen, 15 December 2026
+    assert (by20[2025]["bank_text"], by20[2025]["sba_text"]) == ("14.38%", "11.78%")
     for k in ("full", "fy2000", "custom"):                    # the 2006 limit is disclosed with its reason
         assert any(I.RELIABLE_FROM_NOTE in n for n in got[k][1]["annual_cpr"]["notes"]), k
-    by = {y["year"]: y for y in got["10y"][1]["annual_cpr"]["years"]}
-    assert (by[2025]["bank_text"], by[2025]["sba_text"]) == ("14.64%", "11.78%")
-    assert (by[2026]["bank_text"], by[2026]["sba_text"], by[2026]["label"]) == ("9.21%", "7.51%", "2026 (Jan–Sep)")
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
-def test_ubb_segment_and_na_criteria_apply_and_stay_fixed_across_horizons(released):
-    af = dash(seg="below")[1]
-    f = {y["year"]: (y["bank"], y["sba"]) for y in af["annual_cpr"]["years"]}
-    for k in ("10y", "5y"):
-        p = dash(horizon=k, seg="below")[1]
-        assert all((y["bank"], y["sba"]) == f[y["year"]] for y in p["annual_cpr"]["years"])
+def test_ubb_segment_and_na_criteria_apply_to_the_card(released):
+    for k in ("full", "10y", "5y"):
+        for extra in ({"seg": "below"}, {"seg": "above"}, {"na": "1"}, {"seg": "below", "na": "1", "threshold": "1,000,000"}):
+            q = dict(extra, **({"horizon": k} if k != "full" else {}))
+            r = client.get("/dashboard", params={"period": P, **UBB, "threshold": "350,000", **q})
+            assert_card_is_the_sections(page_payload(r.text), (k, extra))
     tot = {y["year"]: y["sba"] for y in dash()[1]["annual_cpr"]["years"]}
-    assert any(y["sba"] != tot[y["year"]] for y in af["annual_cpr"]["years"])           # Small segment: another population
-    na = dash(horizon="5y", na="1")[1]["annual_cpr"]
-    assert na["first"] == 2021 and not any("Full history only" in n for n in na["notes"])
+    small = dash(seg="below")[1]["annual_cpr"]["years"]
+    assert any(y["sba"] != tot[y["year"]] for y in small)                    # Small segment: another population
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
@@ -338,11 +359,10 @@ def test_ubb_saved_analysis_reproduces_live(released, monkeypatch):
     assert r.status_code == 200 and 'id="acpr-card"' in r.text
     assert page_payload(r.text)["annual_cpr"] == live
     assert SV.load(aid) == rec
-    # an unverifiable source: the card says why, nothing else changes
+    # C-12: the card is the saved record's own frozen prepayment section; no source release is read to show it
     monkeypatch.setattr(A, "saved_source_problems", lambda *a, **k: (["source file changed"], ""))
     r = client.get(f"/analyses/{aid}")
-    un = page_payload(r.text)["annual_cpr"]
-    assert r.status_code == 200 and un["unavailable"].endswith("source file changed.") and SV.load(aid) == rec
+    assert r.status_code == 200 and page_payload(r.text)["annual_cpr"] == live and SV.load(aid) == rec
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
@@ -376,25 +396,23 @@ def test_kill_switch_page_has_no_annual_cpr(monkeypatch):
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
-def test_ubb_criteria_switch_off_consistent_with_the_approved_na_display(monkeypatch):
-    """Consolidated criteria off (earlier ApprovalDate criteria), approved methodology on: the live Full-history page
-    shows the prepayment section through the approved R-5 display copy (SBA benchmark without N/A). The graph's fixed
-    population applies the same copy, so every horizon shows exactly the Full-history rates."""
+def test_ubb_criteria_switch_off_card_is_the_pages_own_section(monkeypatch):
+    """Consolidated criteria off (earlier ApprovalDate criteria; R-5 display copy of the SBA benchmark): the card is
+    still exactly the page's own prepayment section under every horizon."""
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", False)
     monkeypatch.setattr(settings, "CONSOLIDATED_CRITERIA", False)
     clear()
     try:
         got = {k: dash(**({"horizon": k} if k != "full" else {}))[1] for k in ("full", "5y", "10y", "20y")}
-        full = got["full"]
-        assert "basis" not in (full["criteria"]["horizon"] or {})                  # the earlier criteria are in force
-        lb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["lender"]["rows"]}
-        sb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["benchmark"]["rows"]}
-        assert full["prepayment"]["benchmark"]["population"].endswith("other than N/A")   # the R-5 display copy
+        assert "basis" not in (got["full"]["criteria"]["horizon"] or {})          # the earlier criteria are in force
+        assert got["full"]["prepayment"]["benchmark"]["population"].endswith("other than N/A")   # R-5 display copy
         for k, p in got.items():
-            a = p["annual_cpr"]
-            assert all(y["bank"] == lb[y["year"]] and y["sba"] == sb[y["year"]] for y in a["years"]), k
+            assert_card_is_the_sections(p, k)
         assert [got[k]["annual_cpr"]["first"] for k in ("5y", "10y", "20y")] == [2021, 2016, 2006]
+        for k in ("5y", "10y", "20y"):       # earlier criteria: SBA prepayment benchmark under Full history only
+            a = got[k]["annual_cpr"]
+            assert a["benchmark"] is False and a["notes"][-1].startswith("SBA benchmark: "), k
     finally:
         clear()
 
