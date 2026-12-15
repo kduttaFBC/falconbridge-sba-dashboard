@@ -1,10 +1,11 @@
 """SBA source caches (analysis.sba_source), release R-2026-12-14 correction: one bounded LRU per kind instead of one
-shared 3-entry cache, and the audit download's benchmark build under the analysis lock.
+shared 3-entry cache; every SBA source cache guarded by analysis._sba_lock (never AN._lock while a request holds
+lender records - see tests/test_lock_order.py).
 
 Stub builders replace the expensive release-table work, so these tests check only the caching rules: an entry is
 reused only for exactly the same release period, kind, complete criteria (window, basis, segment, threshold, N/A) and,
 for "pp", the same industry list; per-lender "pp" entries no longer evict the release-wide "bench" / "bsp" entries;
-each kind keeps its bound; the audit download builds its benchmark while holding AN._lock."""
+each kind keeps its bound; the audit download builds its benchmark under _sba_lock only."""
 import threading
 
 import pytest
@@ -79,18 +80,18 @@ def test_each_kind_keeps_its_bound(stubs):
     assert AN.SBA_CACHE == {"bench": 2, "bsp": 2, "pp": 4}
 
 
-def test_audit_benchmark_build_holds_the_analysis_lock(monkeypatch):
-    """The audit route's bench_data call (app._audit_response) runs inside `with AN._lock` - checked on the source,
-    and the lock is not re-entered below it (bench_data never takes AN._lock itself)."""
+def test_audit_benchmark_build_holds_only_the_sba_lock(stubs, monkeypatch):
+    """The audit route's bench_data call (app._audit_response) runs while the request holds the lender's records, so it
+    must NOT take AN._lock (cand9r livelock; tests/test_lock_order.py); the SBA source is built under _sba_lock only."""
     import inspect
     from webapp import app as A
     src = inspect.getsource(A._audit_response)
-    i = src.index("AN.bench_data(")
-    assert "with AN._lock:" in src[max(0, i - 200):i]
+    assert "AN.bench_data(" in src and "with AN._lock" not in src
     seen = []
-    monkeypatch.setattr(AN, "sba_source", lambda *a, **k: seen.append(AN._lock.locked()) or {})
-    with AN._lock:                                         # as the audit route calls it: no deadlock, lock held
-        t = threading.Thread(target=lambda: AN.bench_data(P, 350000, crit()))
-        t.start()
-        t.join(5)
-    assert not t.is_alive() and seen == [True]
+    real = AN.SS.bench_data
+    monkeypatch.setattr(AN.SS, "bench_data", lambda *a, **k: seen.append((AN._sba_lock.locked(), AN._lock.locked()))
+                        or real(*a, **k))
+    t = threading.Thread(target=lambda: AN.bench_data(P, 350000, crit()))
+    t.start()
+    t.join(5)
+    assert not t.is_alive() and seen == [(True, False)]

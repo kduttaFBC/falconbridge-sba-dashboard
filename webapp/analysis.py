@@ -242,13 +242,19 @@ def sba_selection(period, h, floor=False):
 # industries - so an entry is only ever reused for exactly the same release and criteria. Measured retained sizes
 # (UBB, Full history): bench 19.2 MiB, bsp 6.0 MiB, pp 6.2 MiB; worst case about 78 MiB in all.
 _sba_cache = {"bench": OrderedDict(), "bsp": OrderedDict(), "pp": OrderedDict()}
+# Lock order (release R-2026-12-14; cand9r livelock): AN._lock -> lender records (bank_data) and AN._lock -> _sba_lock;
+# lender records -> _sba_lock. _sba_lock guards ONLY the SBA source caches and their builds (sba_source, and _bench_cache
+# in bench_data / bench_cre_data); nothing taken while holding it waits for lender records or AN._lock (the builders use
+# only the mapped release table's own lock). So a request holding a lender's records (audit download, By-industry year)
+# never waits for AN._lock, whose holder may be waiting for those records.
+_sba_lock = threading.Lock()
 SBA_CACHE = {"bench": 2, "bsp": 2, "pp": 4}  # the release table itself is mapped
 
 
 def sba_source(period, h, kind, industries=None):
     """One SBA source (bench / pp / bsp) for consolidated criteria h, from the release loan table (sba_sources.py).
     industries (pp only): the lender's industries - the prepayment benchmark sums only those, so only they are built.
-    Bounded cache; built under the caller's lock."""
+    Bounded cache per kind; looked up and built under _sba_lock (callers need no other lock)."""
     def make():
         if kind == "bench":
             t, idx, _ = sba_selection(period, h, floor=True)
@@ -260,7 +266,8 @@ def sba_source(period, h, kind, industries=None):
         t, idx, _ = sba_selection(period, h)
         return SS.bsp_grid(t, idx)
     key = (period, kind) + HZ.key(h) + ((tuple(industries),) if industries is not None else ())
-    return _lru(_sba_cache[kind], key, make, SBA_CACHE[kind])
+    with _sba_lock:
+        return _lru(_sba_cache[kind], key, make, SBA_CACHE[kind])
 
 
 def bench_data(period, threshold, h=None):
@@ -273,7 +280,8 @@ def bench_data(period, threshold, h=None):
 
     def make():                    # H1: loans without a readable ApprovalDate are outside every window (disclosed)
         return B.aggregate(folder, progress=lambda *_: None, threshold=threshold, window=window)
-    return _lru(_bench_cache, (period, threshold) + (HZ.key(h) if window else ()), make, 3)
+    with _sba_lock:
+        return _lru(_bench_cache, (period, threshold) + (HZ.key(h) if window else ()), make, 3)
 
 
 def bench_cre_data(period, threshold, h, months):
@@ -284,7 +292,8 @@ def bench_cre_data(period, threshold, h, months):
 
     def make():
         return B.aggregate_cre(folder, progress=lambda *_: None, threshold=threshold, window=window, months=months)
-    return _lru(_bench_cache, (period, threshold, ("cre", months)) + (HZ.key(h) if window else ()), make, 3)
+    with _sba_lock:
+        return _lru(_bench_cache, (period, threshold, ("cre", months)) + (HZ.key(h) if window else ()), make, 3)
 
 
 def horizon(period, kind="full", start=None, end=None):
@@ -799,9 +808,8 @@ def prepayment_industry_year(period, sel, horz, year, as_of=None):
     horz = horz or horizon(period)
     cons = HZ.is_consolidated(horz)
     rows = HZ.select_disclosed(ext["rows"], horz)[0] if (horz.get("filter") or cons) else ext["rows"]
-    if cons:
-        with _lock:
-            release = sba_source(period, horz, "pp", sorted({r[C.F_SECTOR] for r in rows}))
+    if cons:                     # holds the lender's records: never AN._lock here (sba_source takes _sba_lock itself)
+        release = sba_source(period, horz, "pp", sorted({r[C.F_SECTOR] for r in rows}))
     else:
         release = None if horz.get("filter") else PP.release_grid(GB.periods()[period], progress=lambda *_: None)
     return PP.industry_year(rows, as_of, year, release)

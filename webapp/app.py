@@ -1055,8 +1055,9 @@ def annual_cpr_saved(a):
     try:
         sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
                          c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
-        ext, _ = AN.bank_data(c["period"], sel)
+        ext, lists = AN.bank_data(c["period"], sel)
         problems, _ = saved_source_problems(a, c["period"], ext, GB.HZ.select_disclosed(ext["rows"], horz)[0])
+        del ext, lists               # lock order: no lender records held while annual_cpr_population takes AN._lock
         if problems:
             return {"annual_unavailable": "The Annual Implied CPR is calculated from the source release, which cannot be "
                                           "verified as this analysis's source: " + "; ".join(problems) + "."}
@@ -1161,14 +1162,12 @@ def _audit_response(user, period, sel, section, payload, horz, threshold, source
         if section in ("eligibility", "benchmark"):
             labels = [r["name"] for r in payload["bank"]["full"]["total"]["industry"]]
             cons = GB.HZ.is_consolidated(horz)    # §9.12: the benchmark of the same criteria, Full history included
-            with AN._lock:                        # every SBA source is built under the analysis lock
-                bdata = AN.bench_data(period, threshold, horz if (filt or cons) else None)
-            tabs = GB.B.tables(bdata, labels, as_of.year)
+            # this request holds the lender's records: never AN._lock here (bench_data takes AN._sba_lock itself)
+            tabs = GB.B.tables(AN.bench_data(period, threshold, horz if (filt or cons) else None), labels, as_of.year)
         release = None
         if section == "prepayment" and (payload.get("prepayment") or {}).get("benchmark"):
-            if GB.HZ.is_consolidated(horz):       # the SBA grid of the same criteria, as on the dashboard
-                with AN._lock:
-                    release = AN.sba_source(period, horz, "pp", sorted({r[GB.GC.F_SECTOR] for r in rows}))
+            if GB.HZ.is_consolidated(horz):       # the SBA grid of the same criteria, as on the dashboard (AN._sba_lock)
+                release = AN.sba_source(period, horz, "pp", sorted({r[GB.GC.F_SECTOR] for r in rows}))
             else:
                 release = AN.PP.release_grid(GB.periods()[period], progress=lambda *_: None)
         path, st = AX.build(section, payload, ext, rows, as_of, AN.status_map(), horz, threshold, tabs=tabs,
