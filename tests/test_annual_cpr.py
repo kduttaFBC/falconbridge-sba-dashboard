@@ -128,12 +128,29 @@ def test_every_horizon_shows_its_own_calendar_years_and_average(approved):
     assert got["full"]["average"]["bank"] == got["fy2000"]["average"]["bank"] == got["20y"]["average"]["bank"]
 
 
-def test_custom_range_without_a_whole_year_has_no_average(approved):
+def test_custom_range_shows_only_years_wholly_inside_it(approved):
+    """Owner decision 15 December 2026 (F-005): a custom range shows only the calendar years wholly inside it, and the
+    partial reporting year only when its whole observed period (1 January to the AsOfDate) is inside; a year partly
+    inside is never shown; with nothing to show the card explains (never an empty chart, never 0%)."""
     s = sec(BANK, SBA)
-    for h, shown in ((custom("2020-05-01", "2020-11-30"), [2020]), (custom("2026-01-01", "2026-09-30"), [2026])):
-        a = I.annual(s, h)
-        assert [y["year"] for y in a["years"]] == shown and not any(y["in_average"] for y in a["years"])
-        assert a["average"]["available"] is False and "whole completed calendar year" in a["average"]["reason"]
+    def yrs(a, b):
+        r = I.annual(s, custom(a, b))
+        return None if r.get("unavailable") else ([y["year"] for y in r["years"]], r["average"].get("years"))
+    assert yrs("2015-07-01", "2019-06-30") == ([2016, 2017, 2018], [2016, 2017, 2018])
+    assert yrs("2024-01-01", "2026-06-30") == ([2024, 2025], [2024, 2025])          # Jul-Sep 2026 not covered
+    assert yrs("2024-01-01", "2026-09-30") == ([2024, 2025, 2026], [2024, 2025])    # whole observed 2026: shown, not averaged
+    assert yrs("2023-06-01", "2026-09-30") == ([2024, 2025, 2026], [2024, 2025])
+    assert yrs("2016-01-01", "2016-12-31") == ([2016], [2016])
+    only26 = I.annual(s, custom("2026-01-01", "2026-09-30"))
+    assert [y["year"] for y in only26["years"]] == [2026] and only26["average"]["available"] is False
+    assert "whole completed calendar year" in only26["average"]["reason"]
+    for a, b in (("2016-03-15", "2016-12-31"), ("2026-03-01", "2026-09-30"), ("2020-05-01", "2020-11-30")):
+        un = I.annual(s, custom(a, b))
+        assert set(un) == {"title", "unavailable"} and un["unavailable"].startswith(f"The selected range ({a} to {b}) "
+                                                                                     "contains no whole calendar year")
+        assert "nor the whole observed period of 2026 (January 1 to September 30)" in un["unavailable"]
+    for h in (HZ5, HZ10, HZ20, FULL, FY):                     # the other horizons are unchanged
+        assert I.annual(s, h)["years"][-1]["partial"] is True
 
 
 def test_2006_limit_disclosed_whenever_the_horizon_reaches_before_it(approved):

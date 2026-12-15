@@ -242,8 +242,9 @@ ANNUAL_DISCLOSURE = (
     "Average Implied CPR = 1 − [product of (1 − Annual Implied CPR)]^(1/N) over the N completed calendar years of the "
     "selected horizon that have a rate for both the bank and the SBA benchmark: the constant annual rate that, applied "
     "every year, gives the same overall payoff as the years' rates in turn. The partial reporting year is shown on the "
-    "graph as observed but is not part of the average (it is never annualized). A custom range averages the whole "
-    "calendar years inside it.")
+    "graph as observed but is not part of the average (it is never annualized). A custom range shows and averages only "
+    "the whole calendar years inside it (and the partial year only when its whole observed period is inside): a year "
+    "only partly inside the range is not shown, since its rate includes activity outside the selected dates.")
 MINUS = "\u2212"
 MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                "November", "December")
@@ -272,16 +273,17 @@ def _change(who, now, before, prev_year):
     return f"{who} {'rose' if now > before else 'fell'} by {_pts(now - before)} (from {_pc(before)} in {prev_year})"
 
 
-def display_range(horizon, first, last, partial):
+def display_range(horizon, first, last, partial, as_of=None):
     """Calendar years the analysis horizon asks for, before the FIRST_RELIABLE_YEAR floor: (want_first, want_last,
     avg_first, avg_last). want_*: the years on the graph; avg_*: the completed years averaged (rule C-11, owner decision
     15 December 2026). first / last: the section's first and last years; partial: whether `last` is a partial reporting
-    year (never averaged; the last completed year is then last - 1).
+    year (never averaged; the last completed year is then last - 1); as_of: its observation date.
     Last 5 / 10 / 20 years: the N completed calendar years ending with the last completed year, and the partial year on
-    the graph. FY2000 onward: 2000 onward. Full history (or no horizon): every year. A custom range: the whole calendar
-    years inside it (1 January to 31 December both inside); the partial reporting year is on the graph when the range
-    reaches it; with no whole year inside, the graph shows the calendar years the range touches and there is no
-    average."""
+    the graph. FY2000 onward: 2000 onward. Full history (or no horizon): every year. A custom range (owner decision 15
+    December 2026): only the whole calendar years inside it (1 January to 31 December both inside), and the partial
+    reporting year only when its whole observed period (1 January to the AsOfDate) is inside; a year only partly inside
+    the range is never shown, since its rate includes activity outside the selected dates. With no such year,
+    want_first > want_last (the card then explains)."""
     from datetime import date
     h = horizon or {}
     kind = h.get("kind")
@@ -294,10 +296,10 @@ def display_range(horizon, first, last, partial):
         s, e = date.fromisoformat(str(h["start"])[:10]), date.fromisoformat(str(h["end"])[:10])
         a0 = s.year if (s.month, s.day) == (1, 1) else s.year + 1
         a1 = min(e.year if (e.month, e.day) == (12, 31) else e.year - 1, done)
-        g1 = min(e.year, last)
-        if a0 > a1:                                                     # no whole calendar year inside the range
-            return s.year, g1, a0, a1
-        return a0, (last if partial and g1 == last else a1), a0, a1
+        whole_partial = bool(partial and as_of and s <= date(last, 1, 1) and e >= as_of)
+        if a0 > a1:                                                     # no whole completed year inside the range
+            return (last, last, a0, a1) if whole_partial else (a0, a1, a0, a1)
+        return a0, (last if whole_partial else a1), a0, a1
     return first, last, first, done
 
 def annual(pp, horizon=None, empty=False):
@@ -312,12 +314,21 @@ def annual(pp, horizon=None, empty=False):
     as_of = _as_date(pp.get("as_of"))
     last = rows[-1]["year"]
     want_first, want_last, avg_first, avg_last = display_range(horizon, rows[0]["year"], last,
-                                                               bool(rows[-1].get("partial")))
+                                                               bool(rows[-1].get("partial")), as_of)
     shown = [r for r in rows if max(want_first, FIRST_RELIABLE_YEAR) <= r["year"] <= want_last]
     if not shown:
-        if want_last < FIRST_RELIABLE_YEAR:
-            return {"title": ANNUAL_TITLE, "unavailable": f"The selected horizon covers {want_first}–{want_last}, "
+        if want_first <= want_last < FIRST_RELIABLE_YEAR:
+            span = str(want_first) if want_first == want_last else f"{want_first}–{want_last}"
+            return {"title": ANNUAL_TITLE, "unavailable": f"The selected horizon covers {span}, "
                     f"before {FIRST_RELIABLE_YEAR}. " + RELIABLE_FROM_NOTE}
+        h = horizon or {}
+        if h.get("kind") == "custom":
+            return {"title": ANNUAL_TITLE, "unavailable": (
+                f"The selected range ({h.get('start')} to {h.get('end')}) contains no whole calendar year from "
+                f"{FIRST_RELIABLE_YEAR} onward" + (f", nor the whole observed period of {last} (January 1 to "
+                f"{as_of:%B} {as_of.day})" if rows[-1].get("partial") and as_of else "") + ", so no Annual Implied "
+                "CPR is shown: the rates are calendar-year rates, and a year only partly inside the range would "
+                "include activity outside the selected dates.")}
         return None
     years = []
     for r in shown:
