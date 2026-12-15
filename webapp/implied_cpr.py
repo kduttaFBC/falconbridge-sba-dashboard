@@ -206,10 +206,12 @@ def display_payload(payload, annual_population=None, annual_unavailable=None):
 # graph's FIXED population (rule C-10, client approval 14 December 2026): the lender's full available history under the
 # analysis's segment / threshold / N/A criteria, with no horizon window (analysis.annual_cpr_population, the unchanged
 # prepayment() calculation). The analysis horizon selects only the calendar years displayed, so a year's rate is the same
-# under every horizon. Cumulative Implied CPR (client approval 14 December 2026, geometric method) = 1 - product(1 - annual
-# rate) over the displayed years with a rate. Nothing is stored, saved, audited or written to a workbook. Every difference
+# under every horizon. Average Implied CPR (client requirement 15 December 2026, rule C-11; replaces the Cumulative Implied
+# CPR of 14 December) = 1 - [product(1 - annual rate)]^(1/N) over the N COMPLETED calendar years of the horizon with a
+# rate (owner decision 15 December 2026: the partial reporting year is shown, never averaged; a custom range averages the
+# whole calendar years inside it). Nothing is stored, saved, audited or written to a workbook. Every difference
 # and change is computed from the rates as displayed (percent, two decimals, half-up), so the figures add up on the page.
-# Explicit cases: a year without an opening balance has NO rate (never 0%) and is left out of the cumulative figure, which
+# Explicit cases: a year without an opening balance has NO rate (never 0%) and is left out of the average, which
 # then covers the years where both the bank and the SBA have a rate (stated); a year before 2006 (payoff dates incomplete
 # in the FOIA data, U-6) is never displayed; the partial reporting year is its observed rate, never annualized.
 # C-9 / U-2 (past-maturity payoffs) are not implemented: the rule set is the paid-in-full rate's.
@@ -237,9 +239,11 @@ ANNUAL_DISCLOSURE = (
     "the same rules: every payoff counts, including payoffs at or after maturity; a loan disbursed and paid off in the "
     "same year counts in that year's payoffs but in no opening balance; a loan with no recorded payoff or charge-off "
     "stays in the balance. Years are calendar years of the payoff, whatever the loan's origination year.",
-    "Cumulative Implied CPR = 1 − product of (1 − Annual Implied CPR) over the years shown that have a rate for both the "
-    "bank and the SBA benchmark: the share of a balance that would have prepaid had it experienced each year's rate in "
-    "turn. It includes the partial year as observed (not annualized).")
+    "Average Implied CPR = 1 − [product of (1 − Annual Implied CPR)]^(1/N) over the N completed calendar years of the "
+    "selected horizon that have a rate for both the bank and the SBA benchmark: the constant annual rate that, applied "
+    "every year, gives the same overall payoff as the years' rates in turn. The partial reporting year is shown on the "
+    "graph as observed but is not part of the average (it is never annualized). A custom range averages the whole "
+    "calendar years inside it.")
 MINUS = "\u2212"
 MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                "November", "December")
@@ -268,21 +272,33 @@ def _change(who, now, before, prev_year):
     return f"{who} {'rose' if now > before else 'fell'} by {_pts(now - before)} (from {_pc(before)} in {prev_year})"
 
 
-def display_range(horizon, first, last):
-    """(first, last) calendar years the analysis horizon asks for, before the FIRST_RELIABLE_YEAR floor; first / last =
-    the section's first and last years. Last 5 / 10 / 20 years: that many calendar years ending with the reporting
-    year; FY2000 onward: 2000 onward; a custom range: the calendar years from its start date's year to its end date's
-    year; Full history (or no horizon): every year."""
+def display_range(horizon, first, last, partial):
+    """Calendar years the analysis horizon asks for, before the FIRST_RELIABLE_YEAR floor: (want_first, want_last,
+    avg_first, avg_last). want_*: the years on the graph; avg_*: the completed years averaged (rule C-11, owner decision
+    15 December 2026). first / last: the section's first and last years; partial: whether `last` is a partial reporting
+    year (never averaged; the last completed year is then last - 1).
+    Last 5 / 10 / 20 years: the N completed calendar years ending with the last completed year, and the partial year on
+    the graph. FY2000 onward: 2000 onward. Full history (or no horizon): every year. A custom range: the whole calendar
+    years inside it (1 January to 31 December both inside); the partial reporting year is on the graph when the range
+    reaches it; with no whole year inside, the graph shows the calendar years the range touches and there is no
+    average."""
+    from datetime import date
     h = horizon or {}
     kind = h.get("kind")
+    done = last - 1 if partial else last                                # last completed calendar year
     if kind in HORIZON_YEARS:
-        return last - HORIZON_YEARS[kind] + 1, last
+        return done - HORIZON_YEARS[kind] + 1, last, done - HORIZON_YEARS[kind] + 1, done
     if kind == "fy2000":
-        return FY2000_FIRST_YEAR, last
+        return FY2000_FIRST_YEAR, last, FY2000_FIRST_YEAR, done
     if kind == "custom" and h.get("start") and h.get("end"):
-        return int(str(h["start"])[:4]), min(int(str(h["end"])[:4]), last)
-    return first, last
-
+        s, e = date.fromisoformat(str(h["start"])[:10]), date.fromisoformat(str(h["end"])[:10])
+        a0 = s.year if (s.month, s.day) == (1, 1) else s.year + 1
+        a1 = min(e.year if (e.month, e.day) == (12, 31) else e.year - 1, done)
+        g1 = min(e.year, last)
+        if a0 > a1:                                                     # no whole calendar year inside the range
+            return s.year, g1, a0, a1
+        return a0, (last if partial and g1 == last else a1), a0, a1
+    return first, last, first, done
 
 def annual(pp, horizon=None, empty=False):
     """The Annual Implied CPR display block of a prepayment section (the graph's fixed population), or None (no
@@ -295,7 +311,8 @@ def annual(pp, horizon=None, empty=False):
     lrow = {r["year"]: r for r in rows}
     as_of = _as_date(pp.get("as_of"))
     last = rows[-1]["year"]
-    want_first, want_last = display_range(horizon, rows[0]["year"], last)
+    want_first, want_last, avg_first, avg_last = display_range(horizon, rows[0]["year"], last,
+                                                               bool(rows[-1].get("partial")))
     shown = [r for r in rows if max(want_first, FIRST_RELIABLE_YEAR) <= r["year"] <= want_last]
     if not shown:
         if want_last < FIRST_RELIABLE_YEAR:
@@ -334,6 +351,7 @@ def annual(pp, horizon=None, empty=False):
                         f"not annualized, so it is not compared with {y - 1}."
                         + (f" The bank and the SBA benchmark cover the same {mo} months." if diff is not None else ""))
             tip.append(f"Change from {y - 1}: not compared (partial year, {mo} months, not annualized)")
+            tip.append("Not in the Average Implied CPR (partial year)")
         else:
             p = lrow.get(y - 1)
             if p is not None and not p.get("partial"):
@@ -362,7 +380,8 @@ def annual(pp, horizon=None, empty=False):
                       "diff_pp": float(diff) if diff is not None else None, "prev_year": prev,
                       "bank_change_pp": float(cb) if cb is not None else None,
                       "sba_change_pp": float(cs) if cs is not None else None,
-                      "pif_dates_caveat": bool(r.get("pif_dates_caveat")), "tooltip": tip, "sentences": sent})
+                      "pif_dates_caveat": bool(r.get("pif_dates_caveat")), "tooltip": tip, "sentences": sent,
+                      "in_average": not part and max(avg_first, FIRST_RELIABLE_YEAR) <= y <= avg_last})
     notes = list(ANNUAL_DISCLOSURE)
     pt = [x for x in years if x["partial"]]
     if pt:
@@ -372,50 +391,62 @@ def annual(pp, horizon=None, empty=False):
     if not bench:
         notes.append("SBA benchmark: " + (pp.get("benchmark_note") or "not available for this selection."))
     if want_first < FIRST_RELIABLE_YEAR:
-        notes.append(f"Years before {FIRST_RELIABLE_YEAR} are not shown, so the years shown and the Cumulative Implied "
+        notes.append(f"Years before {FIRST_RELIABLE_YEAR} are not shown, so the years shown and the Average Implied "
                      f"CPR start in {years[0]['year']}. " + RELIABLE_FROM_NOTE)
     full = [x["year"] for x in years if not x["partial"]]
     return {"title": ANNUAL_TITLE, "years": years, "first": years[0]["year"], "last": years[-1]["year"],
             "n_years": len(years), "requested": [want_first, want_last], "horizon_kind": (horizon or {}).get("kind"),
             "default_year": full[-1] if full else years[-1]["year"],
-            "benchmark": bool(bench), "notes": notes, "cumulative": cumulative(years, bool(bench), as_of),
+            "benchmark": bool(bench), "notes": notes,
+            "average": average(years, bool(bench), as_of, avg_last - avg_first + 1
+                               if (horizon or {}).get("kind") in (*HORIZON_YEARS, "custom") else None),
             "source": "Paid-in-full rate (prepayment.rates) of the lender's full available history under the analysis "
                       "criteria, and of its industry-matched SBA benchmark"}
 
 
-def cumulative(years, bench, as_of):
-    """Cumulative Implied CPR (geometric; client approval 14 December 2026) over the displayed years that have a rate
-    for the bank and, when there is a benchmark, for the SBA too, so both figures cover the same years. Years without
-    a rate are left out and named (never counted as 0%); the partial year enters as observed."""
-    use = [x for x in years if x["bank"] is not None and (not bench or x["sba"] is not None)]
-    missing = [x for x in years if x not in use]
+def average(years, bench, as_of, wanted=None):
+    """Average Implied CPR (rule C-11, client requirement 15 December 2026) = 1 - [product(1 - annual rate)]^(1/N): the
+    geometric average annual rate over the completed calendar years first..last shown (in_average) that have a rate for
+    the bank and, when there is a benchmark, for the SBA too, so both figures cover the same N years. Full precision;
+    only the displayed figure is rounded. Years without a rate are left out and named (never counted as 0%); the partial
+    reporting year is never averaged (C-7: not annualized). wanted: the number of completed years the horizon asks for
+    (Last 5 / 10 / 20 years, a custom range), to state a shorter average."""
+    pool = [x for x in years if x["in_average"]]
+    use = [x for x in pool if x["bank"] is not None and (not bench or x["sba"] is not None)]
+    missing = [x for x in pool if x not in use]
+    part = [x for x in years if x["partial"]]
+    part_note = (f"{part[-1]['label']} is shown as observed ({part[-1]['months']} months through {as_of:%B} "
+                 f"{as_of.day}, {part[-1]['year']}) but is not part of the average: a partial year is never "
+                 "annualized.") if part else None
     if not use:
-        return {"available": False, "reason": "No year shown has a rate for " +
-                ("both the bank and the SBA benchmark." if bench else "the bank.")}
-    prod = lambda key: math.prod(1.0 - x[key] for x in use)  # noqa: E731
-    b = 1.0 - prod("bank")
-    s = 1.0 - prod("sba") if bench else None
+        reason = ("The selected range does not contain a whole completed calendar year (1 January to 31 December) "
+                  "from 2006 onward, so no average is available." if not pool else "No completed year shown has a rate for " +
+                  ("both the bank and the SBA benchmark." if bench else "the bank."))
+        return {"available": False, "reason": reason, "notes": [part_note] if part_note else []}
+    n = len(use)
+    geo = lambda key: 1.0 - math.prod(1.0 - x[key] for x in use) ** (1.0 / n)  # noqa: E731
+    b = geo("bank")
+    s = geo("sba") if bench else None
     bs, ss = _shown(b), _shown(s)
     diff = bs - ss if ss is not None else None
-    period = use[0]["label"] if len(use) == 1 else f"{use[0]['label']} to {use[-1]['label']}"
-    part = [x for x in use if x["partial"]]
-    text = (f"Cumulative Implied CPR, {period}: {_pc(bs)} for the bank" +
+    period = use[0]["label"] if n == 1 else f"{use[0]['label']} to {use[-1]['label']}"
+    yrs = f"{n} completed year{'s' if n != 1 else ''}"
+    text = (f"Average Implied CPR, {period} ({yrs}): {_pc(bs)} a year for the bank" +
             (f", compared with {_pc(ss)} for the industry-matched SBA benchmark ("
              + ("the same)." if diff == 0 else f"{_pts(diff)} {'higher' if diff > 0 else 'lower'}).")
              if ss is not None else "."))
-    notes = []
-    if part:
-        notes.append(f"{part[-1]['label']} enters as observed ({part[-1]['months']} months through {as_of:%B} "
-                     f"{as_of.day}, {part[-1]['year']}), not annualized.")
+    notes = [part_note] if part_note else []
     if missing:
         notes.append("Not included (no rate" + (" for the bank or the SBA benchmark" if bench else "") + "): "
-                     + ", ".join(x["label"] for x in missing) + ".")
-    return {"available": True, "period": period, "first": use[0]["year"], "last": use[-1]["year"],
+                     + ", ".join(x["label"] for x in missing) + f". The average is over the other {n}.")
+    if wanted and n < wanted and not missing:
+        notes.append(f"Average of {yrs} ({period}), not {wanted}: the completed years with a rate in the selected "
+                     "horizon.")
+    return {"available": True, "period": period, "n": n, "first": use[0]["year"], "last": use[-1]["year"],
             "years": [x["year"] for x in use], "missing_years": [x["year"] for x in missing],
             "bank": b, "sba": s, "bank_text": _pc(bs), "sba_text": _pc(ss) if ss is not None else "not available",
             "diff_pp": float(diff) if diff is not None else None, "text": text, "notes": notes,
-            "formula": "1 − product of (1 − Annual Implied CPR)"}
-
+            "formula": "1 − [product of (1 − Annual Implied CPR)]^(1/N)"}
 
 def compare_rows(columns, top, as_of=None):
     """Compare Lenders: implied CPR of each lender's displayed pooled prepayment curve (column "_loan_age"), rows =

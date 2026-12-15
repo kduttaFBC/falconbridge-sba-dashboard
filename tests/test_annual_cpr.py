@@ -1,4 +1,4 @@
-"""Annual Implied CPR graph and Cumulative Implied CPR (client approvals 14 December 2026; webapp/implied_cpr.annual,
+"""Annual Implied CPR graph and Average Implied CPR (client approvals 14 and 15 December 2026; webapp/implied_cpr.annual,
 analysis.annual_cpr_population, rule C-10).
 
 The rate is the approved annual paid-in-full rate (prepayment.rates: original amount paid in full in the calendar
@@ -6,7 +6,8 @@ year / estimated opening balance) of a FIXED population: the lender's full avail
 segment / threshold / N/A criteria, and its industry-matched SBA benchmark. The analysis horizon selects only the
 calendar years shown (Last 5 / 10 / 20 years: that many years; FY2000 onward: from 2000; a custom range: its
 calendar years; Full history: every year; never before 2006), so a year's rate is identical under every
-horizon. Cumulative Implied CPR = 1 - product(1 - annual rate) over the shown years with a rate for both sides.
+horizon. Average Implied CPR = 1 - [product(1 - annual rate)]^(1/N) over the N completed years of the horizon with a
+rate for both sides (the partial reporting year is shown, never averaged; a custom range averages its whole years).
 Checked here: identity with the approved calculation; displayed years; partial year (observed, not annualized); missing
 rates (never 0%) vs genuine zeros; pre-2006 years never shown; cross-horizon consistency; independent spot values for
 United Business Bank; saved analyses (recalculated only from a verified source; record unchanged); kill switch; other
@@ -67,43 +68,72 @@ def y_partial(a):
 
 
 # ---------------------------------------------------------------- 1. display rules (synthetic sections)
+def geo(rates):
+    """Independent Average Implied CPR: 1 - [product(1 - r)]^(1/N)."""
+    return 1 - math.prod(1 - r for r in rates) ** (1 / len(rates))
+
+
+def test_client_example_average_implied_cpr_16_13():
+    """Client example (15 December 2026): UBB 2021-2025 annual rates -> Average Implied CPR 16.13%."""
+    rates = [0.1261, 0.1413, 0.1698, 0.2198, 0.1464]
+    a = I.annual(sec([row(2021 + i, r) for i, r in enumerate(rates)], [row(2021 + i, .1) for i in range(5)],
+                     as_of="2025-12-31"), HZ5)["average"]
+    assert a["n"] == 5 and a["period"] == "2021 to 2025" and a["bank_text"] == "16.13%"
+    assert math.isclose(a["bank"], geo(rates), rel_tol=1e-15) and round(a["bank"] * 100, 4) == 16.1334
+    assert a["formula"] == "1 − [product of (1 − Annual Implied CPR)]^(1/N)"
+
+
 def test_horizon_selects_only_the_years_shown_and_rates_are_the_sections_own(approved):
     s = sec(BANK, SBA)
     by = {r["year"]: r["pif_rate"] for r in BANK}
     out = {k: I.annual(s, h) for k, h in (("5", HZ5), ("10", HZ10), ("20", HZ20), ("full", FULL), ("fy", FY),
                                            ("c", custom("2010-03-01", "2015-06-30")), ("none", None))}
-    span = {"5": (2022, 2026), "10": (2017, 2026), "20": (2007, 2026), "full": (2006, 2026), "fy": (2006, 2026),
-            "c": (2010, 2015), "none": (2006, 2026)}
+    # graph years (completed years + the partial reporting year) and averaged years (completed years only)
+    span = {"5": (2021, 2026), "10": (2016, 2026), "20": (2006, 2026), "full": (2006, 2026), "fy": (2006, 2026),
+            "c": (2011, 2014), "none": (2006, 2026)}
+    avg = {"5": (2021, 2025), "10": (2016, 2025), "20": (2006, 2025), "full": (2006, 2025), "fy": (2006, 2025),
+           "c": (2011, 2014), "none": (2006, 2025)}
     for k, a in out.items():
         assert [y["year"] for y in a["years"]] == list(range(span[k][0], span[k][1] + 1)), k
-        assert a["n_years"] == span[k][1] - span[k][0] + 1
         assert all(y["bank"] is by[y["year"]] for y in a["years"])      # identity: the same floats under every horizon
-        assert a["cumulative"]["years"] == [y["year"] for y in a["years"]]   # the cumulative covers the years shown
-    assert out["fy"]["requested"] == [2000, 2026] and out["full"]["requested"] == [2000, 2026]
-    assert out["c"]["requested"] == [2010, 2015] and out["c"]["cumulative"]["period"] == "2010 to 2015"
+        assert a["average"]["years"] == list(range(avg[k][0], avg[k][1] + 1)), k
+        assert [y["year"] for y in a["years"] if y["in_average"]] == a["average"]["years"]
+    assert out["fy"]["requested"] == [2000, 2026] and out["c"]["average"]["period"] == "2011 to 2014"
 
 
-def test_every_horizon_shows_its_own_calendar_years_and_cumulative(approved):
-    """Each horizon option controls the years shown and its Cumulative Implied CPR; the annual rates of overlapping
-    years are identical (same object) whatever the horizon."""
+def test_every_horizon_shows_its_own_calendar_years_and_average(approved):
+    """Each horizon option controls the years shown and its Average Implied CPR (completed years; owner decision 15
+    December 2026); the annual rates of overlapping years are identical (same object) whatever the horizon."""
     s = sec(BANK, SBA)
     hs = {"5y": HZ5, "10y": HZ10, "20y": HZ20, "full": FULL, "fy2000": FY, "c-early": custom("1995-01-01", "2008-12-31"),
           "c-mid": custom("2012-07-15", "2019-02-01"), "c-now": custom("2024-01-01", "2026-09-30"),
-          "c-one": custom("2020-05-01", "2020-11-30")}
+          "c-whole": custom("2012-01-01", "2019-12-31")}
     got = {k: I.annual(s, h) for k, h in hs.items()}
-    assert (got["c-early"]["first"], got["c-early"]["last"]) == (2006, 2008)
-    assert (got["c-mid"]["first"], got["c-mid"]["last"]) == (2012, 2019)
+    assert (got["c-early"]["first"], got["c-early"]["last"], got["c-early"]["average"]["n"]) == (2006, 2008, 3)
+    assert (got["c-mid"]["first"], got["c-mid"]["last"], got["c-mid"]["average"]["period"]) == (2013, 2018, "2013 to 2018")
+    assert got["c-whole"]["average"]["period"] == "2012 to 2019"
     assert [y["label"] for y in got["c-now"]["years"]] == ["2024", "2025", "2026 (Jan–Sep)"]
-    assert got["c-one"]["cumulative"]["period"] == "2020" and math.isclose(got["c-one"]["cumulative"]["bank"], by_year(2020), abs_tol=1e-15)
+    assert got["c-now"]["average"]["years"] == [2024, 2025]
     seen = {}
     for k, a in got.items():
         for y in a["years"]:
             assert seen.setdefault(y["year"], (y["bank"], y["sba"], y["bank_text"], y["sba_text"])) == \
                 (y["bank"], y["sba"], y["bank_text"], y["sba_text"]), (k, y["year"])
-        cu, yrs = a["cumulative"], a["years"]
-        assert cu["bank"] == 1 - math.prod(1 - y["bank"] for y in yrs) and cu["sba"] == 1 - math.prod(1 - y["sba"] for y in yrs)
-    cums = {k: got[k]["cumulative"]["bank"] for k in ("5y", "10y", "20y", "full")}
-    assert cums["5y"] < cums["10y"] < cums["20y"] < cums["full"] == got["fy2000"]["cumulative"]["bank"]
+        av, yrs = a["average"], [y for y in a["years"] if y["in_average"]]
+        assert not any(y["partial"] for y in yrs) and av["n"] == len(yrs)
+        assert av["bank"] == 1 - math.prod(1 - y["bank"] for y in yrs) ** (1 / len(yrs))   # full precision, both sides
+        assert av["sba"] == 1 - math.prod(1 - y["sba"] for y in yrs) ** (1 / len(yrs))
+        assert math.isclose(av["bank"], geo([y["bank"] for y in yrs]), rel_tol=1e-12)
+        assert av["bank_text"] == f"{I._shown(av['bank'])}%"                              # only the display is rounded
+    assert got["full"]["average"]["bank"] == got["fy2000"]["average"]["bank"] == got["20y"]["average"]["bank"]
+
+
+def test_custom_range_without_a_whole_year_has_no_average(approved):
+    s = sec(BANK, SBA)
+    for h, shown in ((custom("2020-05-01", "2020-11-30"), [2020]), (custom("2026-01-01", "2026-09-30"), [2026])):
+        a = I.annual(s, h)
+        assert [y["year"] for y in a["years"]] == shown and not any(y["in_average"] for y in a["years"])
+        assert a["average"]["available"] is False and "whole completed calendar year" in a["average"]["reason"]
 
 
 def test_2006_limit_disclosed_whenever_the_horizon_reaches_before_it(approved):
@@ -111,9 +141,9 @@ def test_2006_limit_disclosed_whenever_the_horizon_reaches_before_it(approved):
     for h in (FULL, FY, custom("1995-01-01", "2008-12-31")):
         notes = I.annual(s, h)["notes"]
         hit = [n for n in notes if n.startswith("Years before 2006 are not shown")]
-        assert len(hit) == 1 and I.RELIABLE_FROM_NOTE in hit[0], h
+        assert len(hit) == 1 and I.RELIABLE_FROM_NOTE in hit[0] and "Average Implied CPR start in 2006" in hit[0], h
         assert "no paid-in-full date before May 2005" in hit[0] and "2006 is the first year" in hit[0]
-    for h in (HZ5, HZ10, HZ20, custom("2010-01-01", "2012-12-31")):
+    for h in (HZ5, HZ10, custom("2010-01-01", "2012-12-31")):
         assert not any("Years before 2006" in n for n in I.annual(s, h)["notes"]), h
     # a custom range that ends before 2006: no year can be shown; the card says why (never an empty chart, never 0%)
     un = I.annual(s, custom("1995-01-01", "2004-12-31"))
@@ -126,21 +156,23 @@ def test_2006_limit_disclosed_whenever_the_horizon_reaches_before_it(approved):
 
 def test_years_before_2006_are_never_shown(approved):
     a = I.annual(sec(BANK[:16], SBA[:16], as_of="2015-12-31"), HZ20)
-    assert [y["year"] for y in a["years"]] == list(range(2006, 2016))
+    assert [y["year"] for y in a["years"]] == list(range(2006, 2016)) and a["average"]["n"] == 10
     assert any(n.startswith("Years before 2006 are not shown") for n in a["notes"])
-    assert not any(n.startswith("Years before 2006") for n in I.annual(sec(BANK, SBA), HZ20)["notes"])
+    assert "Average of 10 completed years (2006 to 2015), not 20: the completed years with a rate in the selected " \
+           "horizon." in a["average"]["notes"]
 
 
-def test_cumulative_geometric_with_partial_year_as_observed(approved):
+def test_average_excludes_the_partial_year_which_stays_on_the_graph(approved):
     a = I.annual(sec(BANK, SBA), HZ5)
-    cu, yrs = a["cumulative"], a["years"]
-    want_b = 1 - math.prod(1 - y["bank"] for y in yrs)
-    want_s = 1 - math.prod(1 - y["sba"] for y in yrs)
-    assert cu["bank"] == want_b and cu["sba"] == want_s and cu["years"] == list(range(2022, 2027))
-    assert cu["period"] == "2022 to 2026 (Jan–Sep)" and cu["missing_years"] == []
-    assert cu["bank_text"] == f"{want_b * 100:.2f}%" and cu["formula"] == "1 − product of (1 − Annual Implied CPR)"
-    assert cu["notes"] == ["2026 (Jan–Sep) enters as observed (9 months through September 30, 2026), not annualized."]
-    assert y_partial(a)["bank"] == 0.0921                      # the partial year's rate is the observed one
+    av, yrs = a["average"], a["years"]
+    done = [y for y in yrs if not y["partial"]]
+    assert [y["year"] for y in done] == list(range(2021, 2026)) and y_partial(a)["in_average"] is False
+    assert av["bank"] == 1 - math.prod(1 - y["bank"] for y in done) ** (1 / 5) and av["n"] == 5
+    assert av["period"] == "2021 to 2025" and av["missing_years"] == []
+    assert av["notes"] == ["2026 (Jan–Sep) is shown as observed (9 months through September 30, 2026) but is not part "
+                           "of the average: a partial year is never annualized."]
+    assert y_partial(a)["bank"] == 0.0921 and "Not in the Average Implied CPR (partial year)" in y_partial(a)["tooltip"]
+    assert "(5 completed years)" in av["text"]
 
 
 def test_missing_rates_are_not_zero_and_genuine_zeros_count(approved):
@@ -150,14 +182,15 @@ def test_missing_rates_are_not_zero_and_genuine_zeros_count(approved):
     by = {y["year"]: y for y in a["years"]}
     assert by[2019]["bank_text"] == "no rate" and "this is not a 0% rate" in by[2019]["sentences"][0]
     assert by[2021]["bank_text"] == "0.00%"                                  # genuine zero: an opening balance, no payoff
-    cu = a["cumulative"]
-    assert cu["years"] == [2021, 2022, 2023, 2024] and cu["missing_years"] == [2019, 2020]
-    assert cu["bank"] == 1 - (1 - 0.0) * (1 - 0.05) * (1 - 0.10) * (1 - 0.02)
-    assert cu["sba"] == 1 - math.prod([1 - 0.08] * 4)                       # the SBA over the same years as the bank
-    assert cu["notes"] == ["Not included (no rate for the bank or the SBA benchmark): 2019, 2020."]
+    av = a["average"]
+    assert av["years"] == [2021, 2022, 2023, 2024] and av["missing_years"] == [2019, 2020] and av["n"] == 4
+    assert av["bank"] == 1 - ((1 - 0.0) * (1 - 0.05) * (1 - 0.10) * (1 - 0.02)) ** (1 / 4)
+    assert av["sba"] == 1 - math.prod([1 - 0.08] * 4) ** (1 / 4)              # the SBA over the same years as the bank
+    assert av["notes"] == ["Not included (no rate for the bank or the SBA benchmark): 2019, 2020. The average is over "
+                           "the other 4."]
     none = I.annual(sec([row(2023, None), row(2024, None)], [row(2023, .1), row(2024, .1)], as_of="2024-12-31"), HZ5)
-    assert none["cumulative"] == {"available": False,
-                                  "reason": "No year shown has a rate for both the bank and the SBA benchmark."}
+    assert none["average"] == {"available": False, "notes": [],
+                               "reason": "No completed year shown has a rate for both the bank and the SBA benchmark."}
 
 
 def test_partial_year_labelled_not_annualized_and_not_compared(approved):
@@ -174,9 +207,9 @@ def test_differences_and_changes_from_the_displayed_rates(approved):
                             "Change from 2024: bank −7.34 pts, SBA −0.32 pts"]
 
 
-def test_no_benchmark_bank_only_cumulative(approved):
+def test_no_benchmark_bank_only_average(approved):
     a = I.annual(sec([row(2024, 0.1), row(2025, 0.2)], None, as_of="2025-12-31", note="Not available here."), HZ5)
-    assert a["benchmark"] is False and a["cumulative"]["sba"] is None and a["cumulative"]["bank"] == 1 - 0.9 * 0.8
+    assert a["benchmark"] is False and a["average"]["sba"] is None and a["average"]["bank"] == 1 - (0.9 * 0.8) ** 0.5
     assert a["notes"][-1] == "SBA benchmark: Not available here."
 
 
@@ -194,7 +227,7 @@ def test_display_payload_rules(monkeypatch):
     filt = {"criteria": {"horizon": HZ5}, "prepayment": sec(BANK, SBA)}
     assert "annual_cpr" not in I.display_payload(filt)                                 # never the horizon cohort
     shown = I.display_payload(filt, annual_population=sec(BANK, SBA))
-    assert [y["year"] for y in shown["annual_cpr"]["years"]] == list(range(2022, 2027)) and "annual_cpr" not in filt
+    assert [y["year"] for y in shown["annual_cpr"]["years"]] == list(range(2021, 2027)) and "annual_cpr" not in filt
     un = I.display_payload(filt, annual_unavailable="Reason.")
     assert un["annual_cpr"] == {"unavailable": "Reason.", "title": "Annual Implied CPR"}
     for x in ({"empty": True}, {"criteria": {}}, {"prepayment": None}, {"prepayment": {"available": False}}):
@@ -238,8 +271,8 @@ def test_ubb_horizons_consistent_and_independently_recomputed(released):
     assert 'id="acpr-card"' in t and t.index('id="acpr-card"') < t.index("Prepayments, liquidations and loss severity by year")
     lb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["lender"]["rows"]}
     sb = {x["year"]: x["pif_rate"] for x in full["prepayment"]["benchmark"]["rows"]}
-    span = {"full": (2006, 2026), "fy2000": (2006, 2026), "5y": (2022, 2026), "10y": (2017, 2026), "20y": (2007, 2026),
-            "custom": (2006, 2012)}
+    span = {"full": (2006, 2026), "fy2000": (2006, 2026), "5y": (2021, 2026), "10y": (2016, 2026), "20y": (2006, 2026),
+            "custom": (2006, 2011)}
     for k, (_, p) in got.items():
         a = p["annual_cpr"]
         assert (a["first"], a["last"]) == span[k]
@@ -249,11 +282,12 @@ def test_ubb_horizons_consistent_and_independently_recomputed(released):
     p5 = {x["year"]: x["pif_rate"] for x in got["5y"][1]["prepayment"]["lender"]["rows"]}
     assert round(p5[2025] * 100, 4) == 5.9415 and round(lb[2025] * 100, 4) == 14.6367
     # independent recomputation from the FOIA files (14 December 2026; default criteria: Total, N/A excluded):
-    # annual 2005-2026 bank and SBA equal at two decimals (44 values); geometric cumulative below
-    cum = {k: (p["annual_cpr"]["cumulative"]["bank_text"], p["annual_cpr"]["cumulative"]["sba_text"]) for k, (_, p) in got.items()}
-    assert cum["5y"] == ("56.89%", "47.57%") and cum["10y"] == ("82.49%", "73.60%")
-    assert cum["20y"] == ("92.43%", "90.57%") and cum["full"] == ("94.31%", "92.22%") == cum["fy2000"]
-    assert cum["custom"] == ("49.58%", "52.57%")
+    # annual 2005-2026 bank and SBA equal at two decimals (44 values); Average Implied CPR (completed years) below
+    avg = {k: (p["annual_cpr"]["average"]["bank_text"], p["annual_cpr"]["average"]["sba_text"]) for k, (_, p) in got.items()}
+    assert avg["5y"] == ("16.13%", "13.41%")                                  # the client's example (15 December 2026)
+    assert got["5y"][1]["annual_cpr"]["average"]["period"] == "2021 to 2025"
+    assert avg["10y"] == ("16.21%", "12.93%") and avg["custom"] == ("9.98%", "10.33%")
+    assert avg["20y"] == ("12.93%", "11.64%") == avg["full"] == avg["fy2000"]
     for k in ("full", "fy2000", "custom"):                    # the 2006 limit is disclosed with its reason
         assert any(I.RELIABLE_FROM_NOTE in n for n in got[k][1]["annual_cpr"]["notes"]), k
     by = {y["year"]: y for y in got["10y"][1]["annual_cpr"]["years"]}
@@ -271,7 +305,7 @@ def test_ubb_segment_and_na_criteria_apply_and_stay_fixed_across_horizons(releas
     tot = {y["year"]: y["sba"] for y in dash()[1]["annual_cpr"]["years"]}
     assert any(y["sba"] != tot[y["year"]] for y in af["annual_cpr"]["years"])           # Small segment: another population
     na = dash(horizon="5y", na="1")[1]["annual_cpr"]
-    assert na["first"] == 2022 and not any("Full history only" in n for n in na["notes"])
+    assert na["first"] == 2021 and not any("Full history only" in n for n in na["notes"])
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
@@ -296,7 +330,7 @@ def test_ubb_saved_analysis_reproduces_live(released, monkeypatch):
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
 @pytest.mark.parametrize("form,span", [({"horizon": "fy2000"}, (2006, 2026)), ({"horizon": "full"}, (2006, 2026)),
-                                       ({"horizon": "custom", "hstart": "2015-07-01", "hend": "2026-09-30"}, (2015, 2026))])
+                                       ({"horizon": "custom", "hstart": "2015-07-01", "hend": "2026-09-30"}, (2016, 2026))])
 def test_ubb_saved_analysis_keeps_its_horizon_years(released, form, span):
     q = {"hstart": form.get("hstart", ""), "hend": form.get("hend", "")}
     live = dash(**({k: v for k, v in form.items()} if form["horizon"] != "full" else {}))[1]["annual_cpr"]
@@ -343,6 +377,6 @@ def test_ubb_criteria_switch_off_consistent_with_the_approved_na_display(monkeyp
         for k, p in got.items():
             a = p["annual_cpr"]
             assert all(y["bank"] == lb[y["year"]] and y["sba"] == sb[y["year"]] for y in a["years"]), k
-        assert [got[k]["annual_cpr"]["first"] for k in ("5y", "10y", "20y")] == [2022, 2017, 2007]
+        assert [got[k]["annual_cpr"]["first"] for k in ("5y", "10y", "20y")] == [2021, 2016, 2006]
     finally:
         clear()
