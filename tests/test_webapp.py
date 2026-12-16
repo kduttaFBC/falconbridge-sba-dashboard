@@ -871,11 +871,8 @@ def test_static_pool_curves_reconcile_and_stop_at_last_observation(name, state):
         w = vint[v["year"]]
         assert abs(v["orig_mm"] * 1e6 - w["orig"]) < 0.01 and v["loans"] == w["loans"]
         assert abs(v["co_cum"] - w["cum_loss"]) < 1e-12 and abs(v["pif_cum"] - w["pif_pct"]) < 1e-12
-    bands = p["seasoning"]["bands"]
-    for i, b in enumerate(bands):
-        lo = bands[i - 1]["to"] + 1 if i else 0
-        assert len([y for y in sp["default_vintages"] if lo <= y <= b["to"]]) <= 2
-    assert set(sp["default_vintages"]) <= {v["year"] for v in sp["vintages"]}
+    # the charted-by-default vintages went with the Static Pool charts (16 December 2026)
+    assert "default_vintages" not in sp and "band_labels" not in sp
 
 
 def test_static_pool_does_not_extend_past_the_as_of_year():
@@ -899,11 +896,18 @@ def test_static_pool_page_keeps_existing_sub_tabs_and_labels():
                                          "tab": "analysis"}).text
     for s in ("vintages", "industries", "subprograms", "staticpool"):
         assert f'data-sub="{s}"' in t and f'id="sub-{s}"' in t
-    for label in ("Prepayment: cumulative paid-in-full %", "Loss: cumulative gross charge-off %",
-                  "A loss measure, not a default rate", "Years since first disbursement", "not current balances or outstanding principal",
-                  "are not treated as zero", "Show all", "Default selection", "Workbook tables (calendar years)",
-                  "no SBA static pool", "were not stored with this saved analysis"):
+    # Static Pool simplification (client request 16 December 2026): only the Workbook tables and their caveats remain
+    for label in ("Prepayment: paid in full by vintage and paid-in-full year", "Loss: gross charge-offs by vintage and charge-off year",
+                  "A loss measure, not a default rate", "not current balances or outstanding principal",
+                  "Years not yet observed are blank, not zero", "Workbook tables (calendar years)", 'id="sp-caveats"',
+                  "no SBA static pool", "were not stored with this saved analysis", 'id="sp-unit"'):
         assert label in t, label
+    for gone in ("Static pool: timing of prepayments and losses by vintage", 'id="sp-chips"', 'id="c-sp-pif"', 'id="c-sp-co"',
+                 "Default selection", 'id="la-card"', 'id="cpr-card"', "Cumulative by loan age (all vintages pooled)",
+                 "Implied CPR by loan age"):
+        assert gone not in t, gone
+    sub = t[t.index('id="sub-staticpool"'):t.index('id="tab-benchmark"')]
+    assert sub.index('id="sp-limit"') < sub.index('id="sp-tables"') and sub.count('class="card"') == 1
     assert '"static_pool"' in t
 
 

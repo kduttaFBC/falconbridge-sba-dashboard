@@ -29,7 +29,7 @@ STORED_HZ_KEYS = {"recorded", "kind", "label", "filter", "start", "end", "as_of"
 
 
 def clear():
-    AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear(); AN._acpr_cache.clear()      # noqa: E702
+    AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear()      # noqa: E702
 
 
 @pytest.fixture(scope="module")

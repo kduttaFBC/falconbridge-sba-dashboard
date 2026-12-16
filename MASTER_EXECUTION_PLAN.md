@@ -19,6 +19,7 @@ This is the authoritative development document for the FOIA application. Every c
 6. **Download logging and the memory guard (2 GB instance) are kept.** New analytics must not duplicate the FOIA dataset.
 7. **Workstreams stay separate.** Prepayment work runs on its own branch, separate from the SOUP 2026 release and from uncommitted work on other branches.
 8. **On hold:** Investor Intelligence and Statistical Peer Benchmarking.
+9. **Engineering principles (owner, 2026-12-16):** use dynamic, dataset-derived and centralized rules instead of hardcoded values. See `ENGINEERING_PRINCIPLES.md`, which also holds the register of hardcoded values and duplicated logic.
 
 ## 2. Repository and release status (verified 2026-12-06)
 

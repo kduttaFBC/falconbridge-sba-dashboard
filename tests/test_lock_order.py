@@ -11,11 +11,9 @@ Each test forces the exact interleaving with events: the request takes X's recor
 AN._lock and asks for lender Y, and only then does the request continue. Correct: the request finishes, releases X,
 and the computation gets Y with no LenderBusy. Before the correction it times out (BANK_WAIT_S shortened to 3 s).
 Extraction and SBA builders are stubs: only the locking is under test."""
-import gc
 import tempfile
 import threading
 import time
-import weakref
 from datetime import date
 
 import pytest
@@ -89,7 +87,7 @@ def race(request_fn, hook_target, hook_name, monkeypatch):
 
     def computation():
         has_x.wait(5)
-        with AN._lock:                                        # as compute() / annual_cpr_population() do
+        with AN._lock:                                        # as compute() does
             comp_waiting.set()
             t0 = time.monotonic()
             try:
@@ -127,34 +125,6 @@ def test_industry_year_never_waits_for_the_analysis_lock_while_holding_records(e
                   AN.HZ, "select_disclosed", monkeypatch)
     assert result[0] == "ok" and result[2] < WAIT, result
     assert result[1] is None or "ValueError" in result[1], result
-
-
-def test_saved_annual_cpr_releases_the_records_before_the_population(env, monkeypatch):
-    """B3: app.annual_cpr_saved drops every reference to the lender's records before annual_cpr_population (which
-    takes AN._lock) is entered."""
-    refs = []
-    real = AN.bank_data
-
-    def tracked(period, sel):
-        pair = real(period, sel)
-        refs.extend(weakref.ref(x) for x in pair)
-        return pair
-    monkeypatch.setattr(AN, "bank_data", tracked)
-    monkeypatch.setattr(A.GB, "resolve", lambda *a, **k: X)
-    monkeypatch.setattr(A, "saved_source_problems", lambda *a, **k: ([], ""))
-    seen = {}
-
-    def population(period, sel, h, as_of=None, live=True):
-        AN._bank_cache.clear()                                # the cache's own reference is not a request's
-        gc.collect()
-        seen["alive"] = [r() is not None for r in refs]
-        return {"available": False}
-    monkeypatch.setattr(AN, "annual_cpr_population", population)
-    a = {"criteria": {"period": P, "bank_name": "Lender X", "bank_state": "CA", "cert": "1", "location_ids": [],
-                      "status": "ALL"},
-         "payload": {"criteria": {"as_of": "2026-09-30", "horizon": crit("5y")}, "prepayment": {"available": True}}}
-    A.annual_cpr_saved(a)
-    assert refs and seen["alive"] == [False] * len(refs), seen
 
 
 def test_sba_lock_order(env):

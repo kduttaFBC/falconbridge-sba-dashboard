@@ -6,6 +6,8 @@
 !/.python-version
 !/README.md
 !/MASTER_EXECUTION_PLAN.md
+!/ENGINEERING_PRINCIPLES.md
+!/CLAUDE.md
 !/requirements-web.txt
 !/bank_workbook_generator/
 !/webapp/

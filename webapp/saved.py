@@ -95,7 +95,9 @@ NOT_SAVED = ("loan_age",)
 REFUSED = ("provisional_naics", "provisional_cre")
 
 
-def save(owner, payload, job_id, view, selection=None):
+def save(owner, payload, job_id, view, selection=None, cpr_n=None):
+    """cpr_n: the N of the Average Implied CPR chosen when saving (rule C-13), a display choice kept beside "view",
+    outside the frozen figures and the basis; reopening recalculates the average from the frozen annual rates."""
     bad = [k for k in REFUSED if k in payload]
     if bad:                                  # R-5 / Stream D live display copies: never saved
         raise ValueError(f"a live-dashboard payload ({', '.join(bad)}) must not be saved; save the "
@@ -105,6 +107,8 @@ def save(owner, payload, job_id, view, selection=None):
     a = {"id": uuid.uuid4().hex, "owner": owner, "created": datetime.now().isoformat(timespec="seconds"),
          "schema": SCHEMA, "criteria": payload["criteria"], "view": view, "job_id": job_id,
          "basis": basis(payload, selection), "payload": payload}
+    if cpr_n is not None:
+        a["cpr_n"] = int(cpr_n)
     d = DIR / a["id"]
     d.mkdir(parents=True, exist_ok=False)
     tmp = d / "analysis.json.tmp"

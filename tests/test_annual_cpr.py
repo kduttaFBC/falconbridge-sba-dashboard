@@ -1,5 +1,5 @@
 """Annual Implied CPR graph and Average Implied CPR (client approvals 14 and 15 December 2026; webapp/implied_cpr.annual,
-analysis.annual_cpr_population, rule C-10).
+rules C-11 and C-12; the N input, rule C-13, is tested in test_average_n_input.py).
 
 The rate is the approved annual paid-in-full rate (prepayment.rates: original amount paid in full in the calendar
 year / estimated opening balance) of a FIXED population: the lender's full available history under the analysis's
@@ -13,6 +13,7 @@ rates (never 0%) vs genuine zeros; pre-2006 years never shown; cross-horizon con
 United Business Bank; saved analyses (recalculated only from a verified source; record unchanged); kill switch; other
 sections unchanged (the prepayment section keeps the horizon cohort)."""
 import json
+import inspect
 import math
 import re
 from pathlib import Path
@@ -167,8 +168,7 @@ def test_2006_limit_disclosed_whenever_the_horizon_reaches_before_it(approved):
     un = I.annual(s, custom("1995-01-01", "2004-12-31"))
     assert un == {"title": "Annual Implied CPR",
                   "unavailable": "The selected horizon covers 1995–2004, before 2006. " + I.RELIABLE_FROM_NOTE}
-    p = I.display_payload({"criteria": {"horizon": custom("1995-01-01", "2004-12-31")}, "prepayment": sec(BANK, SBA)},
-                          annual_population=s)
+    p = I.display_payload({"criteria": {"horizon": custom("1995-01-01", "2004-12-31")}, "prepayment": s})
     assert p["annual_cpr"] == un
 
 
@@ -208,7 +208,9 @@ def test_missing_rates_are_not_zero_and_genuine_zeros_count(approved):
                            "the other 4."]
     none = I.annual(sec([row(2023, None), row(2024, None)], [row(2023, .1), row(2024, .1)], as_of="2024-12-31"), HZ5)
     assert none["average"] == {"available": False, "notes": [],
-                               "reason": "No completed year shown has a rate for both the bank and the SBA benchmark."}
+                               "reason": "No completed year shown has a rate for both the bank and the SBA benchmark.",
+                               # rule C-13 (16 December 2026): the selected averaging period is stated as well
+                               "n_selected": 2, "window": [2023, 2024], "window_period": "2023 to 2024"}
 
 
 def test_partial_year_labelled_not_annualized_and_not_compared(approved):
@@ -250,8 +252,10 @@ def test_display_payload_rules(monkeypatch):
     shown = I.display_payload(filt)["annual_cpr"]                                     # the horizon cohort's own rates
     assert [y["year"] for y in shown["years"]] == list(range(2021, 2027)) and all(
         y["bank"] == (0.03 if y["partial"] else 0.05) for y in shown["years"]) and "annual_cpr" not in filt
-    un = I.display_payload({"criteria": {"horizon": HZ5}}, annual_unavailable="Reason.")
-    assert un["annual_cpr"] == {"unavailable": "Reason.", "title": "Annual Implied CPR"}
+    # the C-10 full-history loader and its explicit population / reason parameters were removed (16 December 2026)
+    assert set(inspect.signature(I.display_payload).parameters) == {"payload", "cpr_n"}
+    assert not hasattr(AN, "annual_cpr_population") and not hasattr(AN, "_acpr_cache")
+    assert not hasattr(A, "annual_cpr_live") and not hasattr(A, "annual_cpr_saved")
     for x in ({"empty": True}, {"criteria": {}}, {"prepayment": None}, {"prepayment": {"available": False}}):
         assert I.display_payload(x) is x
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", False)
@@ -265,7 +269,7 @@ def page_payload(html):
 
 
 def clear():
-    AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear(); AN._acpr_cache.clear()      # noqa: E702
+    AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear()      # noqa: E702
 
 
 @pytest.fixture(scope="module")

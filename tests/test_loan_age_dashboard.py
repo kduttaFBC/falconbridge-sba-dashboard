@@ -6,8 +6,9 @@ a. settings: approved defaults; FBX_LOAN_AGE_SETTINGS read only with the pending
    unknown keys / invalid values refused;
 b. kill switch: the payload is the cached payload itself, and the dashboard and Compare pages are byte-for-byte what
    the 6e99148 templates render (same code path otherwise);
-c. approved: the page's payload carries loan_age = pooled_curves of its own static pool, flags correct, approved label;
-   Compare shows each lender's own values; the cached payload is untouched;
+c. approved: app.with_loan_age gives loan_age = pooled_curves of its own static pool, flags correct, approved label;
+   Compare shows each lender's own values; the cached payload is untouched. Since 16 December 2026 (Static Pool
+   simplification) the dashboard itself no longer shows the block;
 d. saved analyses and audit downloads never carry the provisional block.
 e. the two prepayment data-quality indicators (boundary V + age = 2004 vs 2005) and min_vintages suppression
    (display only: values kept in the payload, disclosed on the dashboard and per lender in Compare).
@@ -163,7 +164,20 @@ def test_kill_switch_pages_identical_to_6e99148_templates(flag, monkeypatch):
         old_d, old_c = client.get("/dashboard", params=DASH).text, client.get("/compare", params=CMPQ).text
     finally:
         env.cache.clear()
-    assert new_d == old_d and new_c == old_c
+    # Static Pool simplification (client request 16 December 2026, every configuration): the three cards above the
+    # Workbook tables and their script were removed; everything else is still byte-for-byte the 6e99148 page
+    assert 'id="sp-tables"' in new_d and 'id="sp-chips"' not in new_d and 'id="sp-chips"' in old_d
+    assert _without_static_pool(new_d) == _without_static_pool(old_d) and new_c == old_c
+
+
+def _without_static_pool(html):
+    """The page minus the Static Pool sub-tab's markup and script (the region the 16 December 2026 change rewrote)."""
+    for a, b in (('<div class="sub" id="sub-staticpool">', "<!-- ============================================================ Benchmark Analysis -->"),
+                 ("  const SP = P.static_pool || null;", "  // ------------------------------------------------------------ Benchmark Analysis")):
+        i, j = html.index(a), html.index(b)
+        html = html[:i] + html[j:]
+    return html.replace("  // static pool (ChargeOffsByVintage): every figure comes from the payload; curves are the running totals computed\n"
+                        "  // server-side, so nothing is calculated here. Colour follows the vintage (older = darker), never the selection.\n", "")
 
 
 # ---------------------------------------------------------------- c. flag on
@@ -172,11 +186,15 @@ def test_flag_on_dashboard_payload_equals_pooled_curves(flag, monkeypatch):
     from webapp import naics_exclusion as NX       # integration: isolate Stream B from the R-5 display copy (own tests)
     monkeypatch.setattr(NX, "display_payload", lambda period, sel, payload, h: payload)
     r = client.get("/dashboard", params=DASH)
-    assert r.status_code == 200 and 'id="la-card"' in r.text and "Methodology confirmed by FalconBridge, 8 December 2026" in r.text
+    # Static Pool simplification (client request 16 December 2026): the dashboard no longer shows or derives the
+    # pooled loan-age block; app.with_loan_age (the same block) still feeds Compare Lenders, checked here directly
+    assert r.status_code == 200 and 'id="la-card"' not in r.text and "loanAge" not in r.text
     pay = page_payload(r.text)
+    assert "loan_age" not in pay
     cached = AN.compute(P, GB.resolve(P, "US Metro Bank", "CA"), 350000, AN.horizon(P))
     assert "loan_age" not in cached                                     # the cached calculation is untouched
-    la = pay["loan_age"]
+    la = A.with_loan_age(cached)["loan_age"]
+    assert "loan_age" not in cached
     curve_cfg = {k: v for k, v in LA.SETTINGS.items() if k != "min_vintages"}
     expect = json.loads(json.dumps(LA.pooled_curves(cached["static_pool"], **curve_cfg), default=str))
     assert la["curves"] == expect and la["approved"] is True and la["settings"] == LA.SETTINGS
@@ -187,19 +205,20 @@ def test_flag_on_dashboard_payload_equals_pooled_curves(flag, monkeypatch):
         assert f["suppressed"] == (a["n_vintages"] < 5)
     sup = [a["age"] for a in expect["ages"] if a["n_vintages"] < 5]
     assert sup and la["suppressed_ages"] == sup                          # suppressed: still in the payload
-    assert la["suppression_text"] == LA.suppression_text(sup, 5) and 'id="la-suppressed"' in r.text
-    assert {k: v for k, v in pay.items() if k not in ("loan_age", "implied_cpr", "annual_cpr")} == json.loads(json.dumps(A.page_data(cached), default=str))
+    assert la["suppression_text"] == LA.suppression_text(sup, 5)
+    assert {k: v for k, v in pay.items() if k != "annual_cpr"} == json.loads(json.dumps(A.page_data(cached), default=str))
     assert "loan_age" not in AN.compute(P, GB.resolve(P, "US Metro Bank", "CA"), 350000, AN.horizon(P), provisional=False)
 
 
 def test_exploratory_override_reaches_the_page_only_with_pending(flag, monkeypatch):
     flag(True)
     monkeypatch.setenv(LA.SETTINGS_ENV, '{"method": "simple_average", "include_partial": true}')
-    la = page_payload(client.get("/dashboard", params=DASH).text)["loan_age"]
+    sp = lambda: AN.compute(P, GB.resolve(P, "US Metro Bank", "CA"), 350000, AN.horizon(P))   # noqa: E731
+    la = A.with_loan_age(sp())["loan_age"]               # the block Compare Lenders shows (no longer on the dashboard)
     assert la["settings"] == LA.SETTINGS and la["approved"]                        # pending off: not read
     flag(True, pending=True)
     monkeypatch.setenv(LA.SETTINGS_ENV, '{"method": "simple_average", "include_partial": true}')
-    la = page_payload(client.get("/dashboard", params=DASH).text)["loan_age"]
+    la = A.with_loan_age(sp())["loan_age"]
     assert la["settings"]["method"] == "simple_average" and la["curves"]["include_partial"] is True
     assert "Simple average" in la["settings_text"] and la["label"].startswith("Provisional — exploratory")
 

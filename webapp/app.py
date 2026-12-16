@@ -434,7 +434,8 @@ def with_loan_age(payload):
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request, period: str, name: str, state: str, cert: str = "",
               loc: list[str] = Query(default=[]), threshold: str = "", view: str = "both", tab: str = "overview",
-              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = "", seg: str = "", na: str = "", la_ind: str = "", la_na: str = ""):
+              horizon: str = "", hstart: str = "", hend: str = "", hpin: str = "", seg: str = "", na: str = "", la_ind: str = "", la_na: str = "",
+              cpr_n: str = ""):
     user = current_user(request)
     valid_period(period)
     t, terr = AN.parse_threshold(threshold)
@@ -450,7 +451,7 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
     if terr:
         t = GB.GC.BENCHMARK_STANDARD_MIN
     form = {"period": period, "name": name, "state": state, "cert": cert, "loc": loc, "threshold": f"{t:,}",
-            "horizon": horizon or "full", "hstart": hstart, "hend": hend}
+            "horizon": horizon or "full", "hstart": hstart, "hend": hend, "cpr_n": cpr_n.strip()[:12]}
     # Step 5: the analysis horizon. An invalid selection is rejected with its reason and no figures; it never falls
     # back to Full history (6A). Step 7: a pinned window (hpin) must resolve to exactly the same dates.
     try:
@@ -462,10 +463,10 @@ def dashboard(request: Request, period: str, name: str, state: str, cert: str = 
         form["hpin"] = f"{h['start']}..{h['end']}"          # Save / Excel post the window shown on this page
     if h and GB.HZ.is_consolidated(h):                       # §9.12: every form of the page carries the criteria
         form.update(seg=h["segment"], na="1" if h["include_na"] else "0")
-    payload = with_loan_age(AN.compute(period, sel, t, h, exact=exact)) if h else AN.criteria_only(period, sel, t, herr)
+    payload = AN.compute(period, sel, t, h, exact=exact) if h else AN.criteria_only(period, sel, t, herr)
     if M.approved() and h and not GB.HZ.is_consolidated(h):          # R-5 (approved 8 December 2026): display copy only (never saved or audited)
         payload = NX.display_payload(period, sel, payload, h)
-    payload = ICPR.display_payload(payload)   # R-17 and Annual Implied CPR (C-12: the page's own prepayment section): display copy, last
+    payload = ICPR.display_payload(payload, cpr_n)   # Annual Implied CPR (C-12 population, C-13 N): display copy, last
     audit(user, "dashboard", period=period, bank_name=sel["bank_name"], bank_state=sel["bank_state"],
           cert=sel["cert"], threshold=t, horizon=(h or {}).get("kind"), hstart=(h or {}).get("start"),
           hend=(h or {}).get("end"), horizon_error=herr)
@@ -625,7 +626,8 @@ def compare_saved(request: Request, a: list[str] = Query(default=[]), tab: str =
 def save_analysis(request: Request, token: str = Form(""), period: str = Form(...), name: str = Form(...),
                   state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]),
                   threshold: str = Form(""), view: str = Form("both"), horizon: str = Form(""),
-                  hstart: str = Form(""), hend: str = Form(""), hpin: str = Form(""), seg: str = Form(""), na: str = Form("")):
+                  hstart: str = Form(""), hend: str = Form(""), hpin: str = Form(""), seg: str = Form(""), na: str = Form(""),
+                  cpr_n: str = Form("")):
     """Step 7: saves the analysis under its analysis horizon (Full history when none is selected). The horizon is
     resolved on the server, must match the window shown when one is pinned, and is recorded both as selected and as
     resolved. An invalid or empty selection saves nothing (never Full history instead)."""
@@ -647,13 +649,21 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
     if payload.get("empty"):
         raise HTTPException(400, f"Not saved: no eligible loan of {sel['bank_name']} was {GB.HZ.verb(h)} in the selected "
                                  f"period ({h['start']} to {h['end']}). Nothing was saved and no workbook was generated.")
+    n_saved = None                                   # C-13: the Average Implied CPR's N, recorded with the analysis
+    if M.approved():
+        acpr = ICPR.annual(payload.get("prepayment"), h, empty=payload.get("empty"), n=cpr_n)
+        ni = (acpr or {}).get("n_input")
+        if ni and ni["message"]:
+            raise HTTPException(400, "Not saved: " + ni["message"].replace(" is shown.", " would be shown.") +
+                                " Nothing was saved and no workbook was generated.")
+        n_saved = ni["selected"] if ni else None
     job = submit_job(user, period, sel, cert, loc, t, h)
     selection = {"kind": h["kind"], "start": hstart or None, "end": hend or None} if h["kind"] == "custom" \
         else {"kind": h["kind"]}
-    a = SV.save(user, payload, job["id"], view if view in VIEWS else "both", selection)
+    a = SV.save(user, payload, job["id"], view if view in VIEWS else "both", selection, cpr_n=n_saved)
     audit(user, "save_analysis", analysis=a["id"], job=job["id"], period=period, bank_name=sel["bank_name"],
           bank_state=sel["bank_state"], cert=sel["cert"], threshold=t, horizon=h["kind"],
-          hstart=h["start"] if h["filter"] else None, hend=h["end"] if h["filter"] else None)
+          hstart=h["start"] if h["filter"] else None, hend=h["end"] if h["filter"] else None, cpr_n=n_saved)
     return RedirectResponse(f"/analyses/{a['id']}", status_code=303)
 
 
@@ -667,7 +677,7 @@ def analyses(request: Request):
 
 
 @app.get("/analyses/{analysis_id}", response_class=HTMLResponse)
-def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str = "overview"):
+def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str = "overview", cpr_n: str = ""):
     """Reopens the frozen figures exactly as saved - never recalculated, whatever the current release or version.
     Step 7: the recorded basis is checked against the saved figures and the workbook job; a mismatch is refused.
     Version identifiers that changed since saving are shown; an analysis saved before Step 7 opens as Full history."""
@@ -689,7 +699,8 @@ def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str =
     loc = c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else []
     hz = b["horizon"]
     audit(user, "open_analysis", analysis=a["id"])
-    shown = ICPR.display_payload(with_loan_age(a["payload"]))   # loan age, R-17 (frozen static pool) and Annual Implied CPR (C-12: frozen prepayment section); record unchanged
+    n = cpr_n if cpr_n.strip() else a.get("cpr_n")   # C-13: the link's N, else the N saved with the analysis
+    shown = ICPR.display_payload(a["payload"], n)    # Annual Implied CPR (C-12: frozen prepayment section); record unchanged
     return page(request, "dashboard.html", payload=shown, data=json.dumps(shown, default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
                 saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),
@@ -1024,51 +1035,6 @@ def analysis_loans(request: Request, analysis_id: str, dim: str, value: str):
 
 
 _audit_lock = threading.Lock()
-
-
-def annual_cpr_live(period, sel, h, payload):
-    """Annual Implied CPR graph (rule C-10): its fixed population is the lender's full available history under the
-    analysis's criteria. Full history: the payload's own prepayment section is that population (nothing extra is
-    computed). A filtering horizon: analysis.annual_cpr_population (cached without the window). A failure is shown on
-    the card, never hidden."""
-    if not M.approved() or not h or payload.get("empty") or not h.get("filter"):
-        return {}
-    try:
-        return {"annual_population": AN.annual_cpr_population(period, sel, h)}
-    except Exception as e:                                             # noqa: BLE001 - shown on the card
-        log.exception("annual implied CPR population")
-        return {"annual_unavailable": f"The Annual Implied CPR could not be calculated ({type(e).__name__})."}
-
-
-def annual_cpr_saved(a):
-    """The same for a saved analysis. Full history: its frozen prepayment section is the population (frozen figures).
-    A filtering horizon: calculated on request from the source release with the saved criteria and frozen AsOfDate,
-    only when that source is provably the one the analysis was saved from (saved_source_problems, as for the other
-    on-request figures); otherwise the card states why it is not shown. Nothing is stored."""
-    p = a["payload"]
-    # the frozen criteria horizon (complete: consolidated basis, segment, threshold, N/A); the saved basis records only
-    # its kind, label and dates
-    horz = (p.get("criteria") or {}).get("horizon") or SV.basis_of(a)["horizon"]
-    if not M.approved() or p.get("empty") or not (p.get("prepayment") or {}).get("available") or not horz.get("filter"):
-        return {}
-    c = a["criteria"]
-    try:
-        sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
-                         c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
-        ext, lists = AN.bank_data(c["period"], sel)
-        problems, _ = saved_source_problems(a, c["period"], ext, GB.HZ.select_disclosed(ext["rows"], horz)[0])
-        del ext, lists               # lock order: no lender records held while annual_cpr_population takes AN._lock
-        if problems:
-            return {"annual_unavailable": "The Annual Implied CPR is calculated from the source release, which cannot be "
-                                          "verified as this analysis's source: " + "; ".join(problems) + "."}
-        return {"annual_population": AN.annual_cpr_population(c["period"], sel, horz,
-                                                              date.fromisoformat(p["criteria"]["as_of"]), live=False)}
-    except GB.SelectionError:
-        return {"annual_unavailable": "The Annual Implied CPR cannot be shown: the saved lender identity no longer "
-                                      "resolves in this release."}
-    except Exception as e:                                             # noqa: BLE001 - shown on the card
-        log.exception("annual implied CPR population (saved)")
-        return {"annual_unavailable": f"The Annual Implied CPR could not be calculated ({type(e).__name__})."}
 
 
 def saved_source_problems(a, period, ext, rows):

@@ -741,48 +741,6 @@ def prepayment(period, rows, as_of, horz):
     return PP.panel(rows, as_of, PP.release_grid(GB.periods()[period], progress=lambda *_: None))
 
 
-_acpr_cache = OrderedDict()
-ACPR_CACHE = 6                         # result rows only (a few KB each); never holds an SBA source
-
-
-def annual_cpr_horizon(period, h):
-    """Rule C-10 (client approval 14 December 2026, Annual Implied CPR graph only): the Full-history horizon carrying
-    h's own criteria - consolidated criteria keep their segment, threshold and N/A option (no window, no FY2000 floor);
-    an earlier-criteria horizon gives the earlier Full history."""
-    hf = horizon(period, "full")
-    if h and HZ.is_consolidated(h):
-        hf = HZ.consolidate(hf, h["threshold"], h["segment"], h["include_na"])
-    return hf
-
-
-def annual_cpr_population(period, sel, h, as_of=None, live=True):
-    """The prepayment section (prepayment.panel, through prepayment() above, unchanged) of the lender's full available
-    history under h's criteria, with its industry-matched SBA benchmark: the fixed population of the Annual Implied CPR
-    graph (C-10). The analysis horizon's window is not applied, so the figures - and the cache entry - are the same
-    under every horizon. as_of: a saved analysis's frozen AsOfDate; None = the release's. Only the panel is kept.
-    live: a live dashboard under the earlier criteria (consolidated switch off) shows the prepayment section through
-    the approved R-5 display copy (naics_exclusion: SBA benchmark without the N/A industry), so the same function is
-    applied here and every horizon shows what Full history shows; saved pages show the frozen confirmed section without
-    that copy, so live=False leaves it out. Consolidated criteria carry the N/A option themselves (no display copy)."""
-    hf = annual_cpr_horizon(period, h)
-    key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]),
-           str(as_of), bool(live)) + HZ.key(hf)
-
-    def make():
-        ext, lists_all = bank_data(period, sel)
-        when = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
-        rows = HZ.select_disclosed(ext["rows"], hf)[0]
-        pp = prepayment(period, rows, when, hf)
-        if live and not HZ.is_consolidated(hf) and M.approved() and pp.get("available") and pp.get("benchmark"):
-            cfg = NX.effective_settings()
-            if cfg["benchmark_industry_match"] == "exclude_na":
-                pp = NX._prepayment(pp, rows, when, cfg, PP.release_grid(GB.periods()[period],
-                                                                       progress=lambda *_: None))[0]
-        return pp
-    with _lock:
-        return _lru(_acpr_cache, key, make, ACPR_CACHE)
-
-
 def benchmark_static_pool(period, industries, horz, na_excluded=False, q4=False):
     """SBA benchmark static pool section (benchmark_analysis.py; approved 8 December 2026, Q-4 table pending only):
     SBA triangles and pooled loan-age curves from the release grid (its release cache) for the given industries (the
@@ -948,18 +906,10 @@ def seasoning(p, year, horz=None):
 
 
 def static_pool(rows, sector_labels, as_of, p):
-    """ChargeOffsByVintage (webapp.static_pool), plus the vintages charted by default: the two largest by original
-    amount in each of the portfolio-age bands used on Executive Portfolio (2008 or earlier, 2009 to y-5, y-4 to y)."""
-    sp = SP.compute(rows, sector_labels, as_of, {r["year"]: r["loans"] for r in p["bank"]["full"]["total"]["vintage"]})
-    bands = p["seasoning"]["bands"]
-    default = []
-    for i, b in enumerate(bands):
-        lo = bands[i - 1]["to"] + 1 if i else None
-        band = [v for v in sp["vintages"] if (lo is None or v["year"] >= lo) and v["year"] <= b["to"]]
-        default += [v["year"] for v in sorted(band, key=lambda v: -v["orig_mm"])[:2]]
-    sp["default_vintages"] = sorted(default)
-    sp["band_labels"] = [b["label"] for b in bands]
-    return sp
+    """ChargeOffsByVintage (webapp.static_pool), the Workbook tables of the Static Pool tab; its running totals also
+    feed the pooled loan-age curves of Compare Lenders. (The default charted vintages, default_vintages / band_labels,
+    went with the Static Pool charts, client request 16 December 2026.)"""
+    return SP.compute(rows, sector_labels, as_of, {r["year"]: r["loans"] for r in p["bank"]["full"]["total"]["vintage"]})
 
 
 def partial_year(as_of):

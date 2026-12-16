@@ -1,4 +1,6 @@
-"""R-17 Implied CPR by loan age (webapp/implied_cpr.py), revised specification of 8 Dec 2026.
+"""R-17 Implied CPR by loan age (webapp/implied_cpr.py), revised specification of 8 Dec 2026. Since the Static Pool
+simplification (client request 16 December 2026) the per-vintage dashboard card is removed (its functions vintages /
+sba_pooled / panel with it); the pooled rows remain in Compare Lenders and are tested here.
 
 CPR(k) = 1 - (1 - s(k))^(1/k), k = calendar year - vintage year, s = the static-pool cumulative paid-in-full share
 (per vintage) or the displayed pooled loan-age curve point. Hand-computed formula and every explicit case; pre-2005
@@ -71,52 +73,6 @@ SYN = sp_of(list(range(2018, 2023)), 2022, {
     2022: (3.0, {2022: 0.3})})
 
 
-def test_vintage_cells_hand_computed():
-    rows = {r["vintage"]: r for r in I.vintages(SYN, date(2022, 9, 30))}
-    assert list(rows) == [2022, 2019, 2018]                                  # newest first
-    c = rows[2018]["cells"]
-    assert [x["age"] for x in c] == [0, 1, 2, 3, 4]
-    assert (c[0]["cpr"], c[0]["reason_text"]) == (None, "no seasoning (age 0)")
-    assert c[1]["cpr"] == pytest.approx(0.1, abs=1e-12) and c[2]["cpr"] == pytest.approx(0.1, abs=1e-12)
-    assert c[3]["cpr"] == pytest.approx(0.1, abs=1e-12)
-    assert (c[4]["cpr"], c[4]["reason"], c[4]["share"]) == (None, "partial_year", pytest.approx(0.3))   # 2022 partial
-    c = rows[2019]["cells"]
-    assert c[1]["cpr"] == 1.0 and c[1]["reason"] is None                      # s = 1
-    assert (c[2]["cpr"], c[2]["reason_text"]) == (None, "invalid share")      # s = 1.2
-    assert [x["reason"] for x in rows[2022]["cells"]] == ["no_seasoning"]
-    # AsOfDate 31 December: the last year is complete, so the age-4 cell is annualized
-    full = {r["vintage"]: r for r in I.vintages(SYN, date(2022, 12, 31))}
-    assert full[2018]["cells"][4]["cpr"] == pytest.approx(1 - 0.7 ** 0.25, abs=1e-12)
-    # no originations (synthetic: a static pool omits such vintages)
-    z = sp_of([2020, 2021, 2022], 2022, {2020: (0.0, {})})
-    assert [x["reason"] for x in I.vintages(z, date(2022, 9, 30))[0]["cells"]] == ["no_seasoning", "no_originations",
-                                                                                   "partial_year"]
-
-
-def test_triangle_rows_without_curves_use_the_same_cells():
-    """The SBA section's triangle rows carry dollar cells only: s = loan_age.cumulative_mm / orig, = the curve."""
-    tri = {"years": SYN["years"], "last_observed_year": 2022,
-           "triangle": [{k: v for k, v in r.items() if k not in ("curve_pif", "curve_co")} for r in SYN["vintages"]]}
-    a, b = I.vintages(tri, date(2022, 9, 30)), I.vintages(SYN, date(2022, 9, 30))
-    for x, y in zip(a, b):
-        for cx, cy in zip(x["cells"], y["cells"]):
-            assert cx["reason"] == cy["reason"] and (cx["cpr"] == pytest.approx(cy["cpr"], abs=1e-12) if cy["cpr"] is not None
-                                                     else cx["cpr"] is None)
-
-
-def test_pre_2005_indicators_as_the_loan_age_curves():
-    sp = sp_of(list(range(2002, 2008)), 2007, {2002: (4.0, {2005: 1.0, 2006: 0.5}), 2003: (2.0, {2005: 0.5}),
-                                               2006: (3.0, {2007: 0.3})})
-    rows = {r["vintage"]: r for r in I.vintages(sp, date(2007, 9, 30))}
-    assert rows[2002]["pre_pif"] and rows[2002]["warn_ages"] == [0, 1, 2]     # 2002 + k < 2005
-    assert rows[2003]["warn_ages"] == [0, 1] and not rows[2006]["pre_pif"] and rows[2006]["warn_ages"] == []
-    lab = LA.panel(sp, dict(LA.SETTINGS, min_vintages=2, min_loans=0))
-    pooled = I.bank_pooled(lab, date(2007, 9, 30))
-    for c, f in zip(pooled, lab["flags"]):
-        assert (c["warn"], c["info"]) == (f["pif_dated_2005"], f["pre_pif_vintages"])
-    assert I.WARN_LABEL == LA.PIF_2005_LABEL and I.PRE_LABEL == LA.PRE_PIF_LABEL
-
-
 def test_pooled_equals_the_displayed_curve_and_suppression():
     sp = sp_of(list(range(2015, 2023)), 2022, {v: (10.0 + v - 2015, {y: 0.4 + 0.1 * (y - v) for y in range(v + 1, 2023)})
                                                for v in range(2015, 2022)})
@@ -137,17 +93,13 @@ def test_pooled_equals_the_displayed_curve_and_suppression():
     assert all(c["reason"] != "partial_year" for c in pooled)
 
 
-def test_display_payload_is_a_copy_and_needs_a_static_pool(monkeypatch):
-    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)   # R-17 is shown only with the approved switch on
+def test_display_payload_no_longer_derives_the_per_vintage_card(monkeypatch):
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
     payload = {"criteria": {"as_of": "2022-09-30"}, "static_pool": SYN, "prepayment": {"cumulative": [1]}}
     before = json.dumps(payload)
     shown = I.display_payload(payload)
-    assert json.dumps(payload) == before and "implied_cpr" not in payload
-    ic = shown["implied_cpr"]
-    assert ic["bank"]["pooled"] is None and ic["sba"] is None and ic["as_of"] == "2022-09-30"
-    assert shown["static_pool"] is payload["static_pool"] and shown["prepayment"] is payload["prepayment"]
-    for x in ({"empty": True}, {"criteria": {}}, {"static_pool": None}, {"static_pool": {"vintages": []}}):
-        assert I.display_payload(x) is x
+    assert json.dumps(payload) == before and "implied_cpr" not in shown and "loan_age" not in shown
+    assert not any(hasattr(I, f) for f in ("vintages", "sba_pooled", "panel"))
 
 
 def test_share_within_rounding_of_the_bounds_is_the_bound():
@@ -204,70 +156,26 @@ def ubb_sel():
     return GB.resolve(P, UBB["name"], UBB["state"], UBB["cert"])
 
 
-def recompute(side_sp, years, last, as_of, rows):
-    """Independent: s(V, k) = sum of V's pif_mm cells in calendar years <= V + k / orig_mm."""
-    by = {r["vintage"]: r for r in rows}
-    n = 0
-    for v in side_sp:
-        V, orig = v["year"], v["orig_mm"]
-        got = by[V]["cells"]
-        assert len(got) == last - V + 1
-        for k, c in enumerate(got):
-            s = sum(x for y, x in zip(years, v["pif_mm"]) if y <= V + k) / orig
-            assert c["share"] == pytest.approx(s, rel=1e-9, abs=1e-12)
-            assert c["warn"] == (V + k < 2005)
-            if k == 0:
-                assert c["reason"] == "no_seasoning"
-            elif V + k == as_of.year:
-                assert c["reason"] == "partial_year"
-            else:
-                assert c["reason"] is None and c["cpr"] == pytest.approx(1 - (1 - s) ** (1 / k), rel=1e-9, abs=1e-12)
-                n += 1
-        assert by[V]["pre_pif"] == (V < 2005)
-    return n
-
-
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
-def test_ubb_recomputed_from_the_triangle_cells(pending):
+def test_ubb_pooled_rows_from_the_displayed_curve(pending):
+    """Compare Lenders' R-17 rows: 1 - (1 - displayed pooled curve)^(1/k), suppressed points without a CPR."""
     payload = AN.compute(P, ubb_sel(), 350000)
     before = json.dumps(payload, default=str)
-    shown = I.display_payload(A.with_loan_age(payload))
-    assert json.dumps(payload, default=str) == before and "implied_cpr" not in payload
-    ic, as_of = shown["implied_cpr"], date(2026, 9, 30)
-    assert ic["as_of"] == "2026-09-30" and ic["last_observed_year"] == 2026
-    sp, bsp = payload["static_pool"], payload["benchmark_static_pool"]
-    assert recompute(sp["vintages"], sp["years"], 2026, as_of, ic["bank"]["vintages"]) > 500
-    assert recompute(bsp["triangle"], bsp["years"], 2026, as_of, ic["sba"]["vintages"]) > 500
-    # pooled = 1 - (1 - displayed curve)^(1/k); suppressed points have no CPR
-    lab = shown["loan_age"]
-    for c, a, f in zip(ic["bank"]["pooled"], lab["curves"]["ages"], lab["flags"]):
+    lab = A.with_loan_age(payload)["loan_age"]
+    pooled = I.bank_pooled(lab, date(2026, 9, 30))
+    assert json.dumps(payload, default=str) == before
+    for c, a, f in zip(pooled, lab["curves"]["ages"], lab["flags"]):
         k = a["age"]
         want = None if k == 0 or f["suppressed"] else 1 - (1 - a["prepay_pct"]) ** (1 / k)
         assert c["cpr"] == want and c["warn"] == f["pif_dated_2005"] and c["info"] == f["pre_pif_vintages"]
-    sla = bsp["loan_age"]                        # the SBA block is loan_age.panel on the SBA triangle (same shape)
-    for c, a, f in zip(ic["sba"]["pooled"], sla["curves"]["ages"], sla["flags"]):
-        k = a["age"]
-        want = None if k == 0 or f["suppressed"] else 1 - (1 - a["prepay_pct"]) ** (1 / k)
-        assert c["cpr"] == want and c["warn"] == f["pif_dated_2005"] and c["info"] == f["pre_pif_vintages"]
-    assert len(ic["bank"]["pooled"]) == len(lab["curves"]["ages"]) and len(ic["sba"]["pooled"]) == len(sla["curves"]["ages"])
-    # spot values (reconciled figures; see the R-17 report)
-    b = {r["vintage"]: r for r in ic["bank"]["vintages"]}
-    assert b[2020]["cells"][1]["cpr"] == pytest.approx(0.1087, abs=5e-5)
-    assert b[2015]["cells"][5]["cpr"] == pytest.approx(0.1342, abs=5e-5)
-    assert ic["bank"]["pooled"][5]["cpr"] == pytest.approx(0.1265, abs=5e-5)
-    # SBA pooled at age 5: 0.1005 with N/A and missing NAICS excluded from the industry-matched SBA population (client
-    # decision 1, 8 Dec 2026; 379 industries, $284,294mm at age 5). With N/A included it was 0.0881 (380 industries,
-    # $321,541mm): pre-FY2000 SBA loans often carry no NAICS code and prepaid little.
-    assert ic["sba"]["pooled"][5]["cpr"] == pytest.approx(0.1005, abs=5e-5)
+    assert len(pooled) == len(lab["curves"]["ages"])
+    assert pooled[5]["cpr"] == pytest.approx(0.1265, abs=5e-5)          # reconciled figure (R-17 report)
 
 
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
 def test_dashboard_saved_and_compare_pages_approved(pending):
     r = client.get("/dashboard", params={"period": P, **UBB, "threshold": "350,000"})
-    assert r.status_code == 200 and 'id="cpr-card"' in r.text and 'id="t-cpr-sba"' in r.text
-    live = page_payload(r.text)["implied_cpr"]
-    assert live["bank"]["pooled"] and live["sba"]["pooled"] and live["sba"]["vintages"]
-    # saved analysis: the record holds no implied CPR; the page derives the vintage cells from the frozen static pool
+    assert r.status_code == 200 and 'id="cpr-card"' not in r.text and "implied_cpr" not in page_payload(r.text)
     s = client.post("/analyses", data={"token": A.FORM_TOKEN, "period": P, "threshold": "350000", **UBB},
                     follow_redirects=False)
     assert s.status_code == 303, s.text[:500]
@@ -275,12 +183,7 @@ def test_dashboard_saved_and_compare_pages_approved(pending):
     rec = SV.load(aid)
     assert "implied_cpr" not in rec["payload"] and "loan_age" not in rec["payload"]
     r = client.get(f"/analyses/{aid}")
-    assert r.status_code == 200 and 'id="cpr-card"' in r.text
-    saved = page_payload(r.text)["implied_cpr"]
-    # the approved loan age is derived from the frozen static pool on the saved page, so the pooled bank row is
-    # shown there too (equal to the live one); the SBA section is not stored in saved analyses
-    assert saved["bank"]["vintages"] == live["bank"]["vintages"] and saved["bank"]["pooled"] == live["bank"]["pooled"]
-    assert saved["sba"] is None
+    assert r.status_code == 200 and 'id="cpr-card"' not in r.text and "implied_cpr" not in page_payload(r.text)
     assert SV.load(aid) == rec
     # Compare Lenders: implied CPR of each lender's displayed pooled curve
     r = client.get("/compare", params=[("period", P), ("threshold", "350000"),

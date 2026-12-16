@@ -185,13 +185,15 @@ def test_saved_record_unchanged_and_page_shows_derivable_sections(switches, monk
     assert _j(a["payload"]) == _j(confirmed)                                    # no new keys in saved records
     assert not {BA.PAYLOAD_KEY, "provisional_cre", "loan_age", NX.PAYLOAD_KEY} & set(a["payload"])
     t = client.get(r.headers["location"]).text
-    assert 'id="la-card"' in t and "Derived on opening from this saved analysis" in t
+    # Static Pool simplification (16 December 2026): the pooled loan-age card is no longer derived on the dashboard;
+    # the approved display-derived block a saved analysis still shows is the Annual Implied CPR (frozen prepayment)
+    assert 'id="la-card"' not in t and "loan_age" not in page_payload(t)
     assert 'id="saved-methodology"' in t and 'id="bsp-card"' not in t and "nx-note" not in t
-    assert page_payload(t)["loan_age"]["approved"]
+    assert page_payload(t)["annual_cpr"]["years"] and 'id="acpr-card"' in t
     assert SV.load(a["id"]) == a                                                # opening does not change the record
     switches(False)
     t = client.get(r.headers["location"]).text
-    assert 'id="la-card"' not in t and 'id="saved-methodology"' not in t
+    assert 'id="la-card"' not in t and 'id="saved-methodology"' not in t and 'id="acpr-card"' not in t
 
 
 def test_save_refuses_live_payloads():

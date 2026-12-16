@@ -14,7 +14,7 @@
   {% for l in f.loc %}<input type="hidden" name="loc" value="{{ l }}">{% endfor %}
   {% if with_horizon and f.horizon and f.horizon != "full" %}<input type="hidden" name="horizon" value="{{ f.horizon }}">
   {% if f.horizon == "custom" %}<input type="hidden" name="hstart" value="{{ f.hstart }}"><input type="hidden" name="hend" value="{{ f.hend }}">{% endif %}
-  {% if f.hpin %}<input type="hidden" name="hpin" value="{{ f.hpin }}">{% endif %}{% endif %}{% if with_criteria and f.seg %}<input type="hidden" name="seg" value="{{ f.seg }}">{% endif %}{% if with_criteria and f.na %}<input type="hidden" name="na" value="{{ f.na }}">{% endif %}
+  {% if f.hpin %}<input type="hidden" name="hpin" value="{{ f.hpin }}">{% endif %}{% endif %}{% if with_criteria and f.seg %}<input type="hidden" name="seg" value="{{ f.seg }}">{% endif %}{% if with_criteria and f.na %}<input type="hidden" name="na" value="{{ f.na }}">{% endif %}{% if f.cpr_n %}<input type="hidden" name="cpr_n" value="{{ f.cpr_n }}">{% endif %}
 {% endmacro %}
 {% macro report_actions() %}
   {% if saved %}
@@ -216,9 +216,13 @@
       <div id="t-sub"></div></section>
   </div>
   <div class="sub" id="sub-prepay">
-{% if payload.annual_cpr %}    <section class="card" id="acpr-card"><style>#acpr-card .acpr-pick { margin: .6rem 0 .3rem; } #acpr-card .acpr-tiles { display: flex; gap: 2rem; flex-wrap: wrap; margin: .4rem 0; } #acpr-card .acpr-tiles div { min-width: 8rem; } #acpr-card .acpr-tiles strong { display: block; font-size: 1.35rem; } #acpr-card .acpr-detail { border: 1px solid var(--line, #e3e7ec); border-radius: 8px; padding: .7rem .9rem; }</style>
+{% if payload.annual_cpr %}    <section class="card" id="acpr-card"><style>#acpr-card .acpr-pick { margin: .6rem 0 .3rem; } #acpr-card .acpr-tiles { display: flex; gap: 2rem; flex-wrap: wrap; margin: .4rem 0; } #acpr-card .acpr-tiles div { min-width: 8rem; } #acpr-card .acpr-tiles strong { display: block; font-size: 1.35rem; } #acpr-card .acpr-detail { border: 1px solid var(--line, #e3e7ec); border-radius: 8px; padding: .7rem .9rem; } #acpr-card .acpr-n { margin: .5rem 0; }</style>
       <div class="sec-head"><h2>Annual Implied CPR</h2><span class="muted" id="acpr-sub"></span></div>
       <p class="fine" id="acpr-lead"></p>
+      <div class="acpr-n" id="acpr-n" hidden><label class="inline" for="acpr-n-in">Average Implied CPR over the most recent</label>
+        <input type="number" id="acpr-n-in" min="2" step="1" inputmode="numeric" style="width:5em" aria-describedby="acpr-n-max acpr-n-msg">
+        <span>completed calendar years (N)</span> <span class="muted" id="acpr-n-max"></span>
+        <p class="warn" id="acpr-n-msg" role="alert" hidden></p></div>
       <div class="acpr-detail" id="acpr-cum" aria-live="polite"></div>
       <p class="limit" id="acpr-unavail" hidden></p>
       <div class="cv" id="acpr-cv"><canvas id="c-acpr" role="img" aria-label="Annual Implied CPR by calendar year: bank and industry-matched SBA benchmark"></canvas></div>
@@ -255,53 +259,13 @@
     </section>
   </div>
   <div class="sub" id="sub-staticpool">
-    <section class="card"><div class="sec-head"><h2>Static pool: timing of prepayments and losses by vintage</h2>
-      <span class="muted">bank only &middot; FalconBridge workbook ChargeOffsByVintage &middot; % of each vintage's original gross amount</span></div>
-      <div id="sp-body">
-      <ul class="facts-list sp-defs">
-        <li><strong>Prepayment: cumulative paid-in-full %</strong>: original gross amount of the vintage's loans with a paid-in-full date, by the year they were paid in full, &divide; the vintage's original gross amount.</li>
-        <li><strong>Loss: cumulative gross charge-off %</strong>: gross charge-off amount, by charge-off year, &divide; the vintage's original gross amount. A loss measure, not a default rate.</li>
-        <li><strong>% Cum. Defaulted</strong> (Vintages and Executive Portfolio) is the default-rate measure and is not shown here.</li>
-      </ul>
-      <div class="sp-sel"><span class="muted">Vintages charted:</span> <span class="chips" id="sp-chips"></span>
-        <span class="seg small"><button type="button" data-sp="default">Default selection</button><button type="button" data-sp="all">Show all</button><button type="button" data-sp="none">Clear</button></span></div>
-      <p class="fine" id="sp-sel-note"></p>
-      <div class="grid2">
-        <figure class="chart"><figcaption>Prepayment: cumulative paid-in-full % <span>x: years since first disbursement (0 = year of first disbursement)</span></figcaption><div class="cv"><canvas id="c-sp-pif"></canvas></div></figure>
-        <figure class="chart"><figcaption>Loss: cumulative gross charge-off % <span>x: years since first disbursement &middot; own % scale</span></figcaption><div class="cv"><canvas id="c-sp-co"></canvas></div></figure>
-      </div>
-      <ul class="facts-list caveat" id="sp-caveats"></ul>
-      </div>
-      <p class="limit" id="sp-limit" hidden></p>
-    </section>{% if payload.loan_age %}
-    <section class="card" id="la-card"><style>#la-card .tag-s.la-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; }</style><div class="sec-head"><h2>Cumulative by loan age (all vintages pooled)</h2>
-      <span class="badge" id="la-provisional">{{ payload.loan_age.label }}</span></div>
-      <p class="fine">Bank only &middot; % of the contributing vintages' original gross amount &middot; x: years since first disbursement (0 = year of first disbursement). {% if saved %}Derived on opening from this saved analysis's frozen static pool; not stored in the saved record.{% else %}Not part of saved analyses, audit downloads or the Excel workbook.{% endif %}</p>
-      <p class="warn" id="la-suppressed" hidden></p>
-      <div id="la-body">
-      <div class="grid2">
-        <figure class="chart"><figcaption>Prepayment: cumulative paid-in-full % by loan age <span>hollow markers: small samples</span></figcaption><div class="cv"><canvas id="c-la-pif"></canvas></div></figure>
-        <figure class="chart"><figcaption>Loss: cumulative gross charge-off % by loan age <span>own % scale</span></figcaption><div class="cv"><canvas id="c-la-co"></canvas></div></figure>
-      </div>
-      <div class="tscroll" id="t-la"></div>
-      <ul class="facts-list caveat" id="la-caveats"></ul>
-      </div>
-      <p class="limit" id="la-limit" hidden></p>
-    </section>{% endif %}
-{%- if payload.implied_cpr %}
-    <section class="card" id="cpr-card"><style>#cpr-card .tag-s.la-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58c; font-weight: 600; } #cpr-card tr.cpr-pool td { border-top: 2px solid var(--line); font-weight: 600; } #cpr-card td .why { font-weight: 400; font-size: 11px; } #cpr-card h3 { margin: 14px 0 6px; }</style>
-      <div class="sec-head"><h2>Implied CPR by loan age</h2></div>
-      <p class="fine" id="cpr-sub"></p>
-      <h3>Bank</h3>
-      <div class="tscroll" id="t-cpr-bank"></div>
-      <div id="cpr-sba-block" hidden><h3>SBA benchmark</h3><p class="fine" id="cpr-sba-sub"></p><div class="tscroll" id="t-cpr-sba"></div></div>
-      <ul class="facts-list caveat" id="cpr-notes"></ul>
-    </section>{% endif %}
+    <p class="limit" id="sp-limit" hidden></p>
     <section class="card" id="sp-tables"><div class="sec-head"><h2>Workbook tables (calendar years)</h2>
       <span class="seg small" id="sp-unit"><button type="button" data-u="pct">% of vintage original amount</button><button type="button" data-u="mm">$ millions</button></span></div>
       <p class="fine" id="sp-t-note"></p>
       <details open><summary><strong>Prepayment: paid in full by vintage and paid-in-full year</strong> <span class="muted">(ChargeOffsByVintage rows 6&ndash;41)</span></summary><div class="tscroll" id="t-sp-pif"></div></details>
       <details><summary><strong>Loss: gross charge-offs by vintage and charge-off year</strong> <span class="muted">(ChargeOffsByVintage rows 49&ndash;84)</span></summary><div class="tscroll" id="t-sp-co"></div></details>
+      <ul class="facts-list caveat" id="sp-caveats"></ul>
     </section>
   </div>
 </div>
@@ -729,10 +693,8 @@
       "# Defaulted", "% Cum. Defaulted", "% Loss Severity", "% Cum. Loss"], rows);
   }
 
-  // static pool (ChargeOffsByVintage): every figure comes from the payload; curves are the running totals computed
-  // server-side, so nothing is calculated here. Colour follows the vintage (older = darker), never the selection.
-{% if payload.annual_cpr %}  // Annual Implied CPR (client approvals 14 December 2026; webapp/implied_cpr.annual, rule C-10): annual paid-in-full
-  // rates of the fixed full-history population, the horizon's calendar years; every figure and sentence comes from the server
+{% if payload.annual_cpr %}  // Annual Implied CPR (client approvals 14-16 December 2026; webapp/implied_cpr.annual, rules C-11 to C-13): annual
+  // paid-in-full rates of the analysis horizon's loans (C-12); every figure and sentence comes from the server
   function annualCpr() {
     const A_ = P.annual_cpr, sel = document.getElementById("acpr-sel"), det = document.getElementById("acpr-detail");
     if (A_.unavailable) {                            // stated, never hidden: e.g. a saved analysis whose source cannot be verified
@@ -741,16 +703,52 @@
       const u = document.getElementById("acpr-unavail"); u.hidden = false; u.textContent = A_.unavailable;
       return;
     }
-    const Y = A_.years, CU = A_.average;
+    const Y = A_.years, NI = A_.n_input;
     document.getElementById("acpr-sub").textContent = `${Y[0].label}–${Y[Y.length - 1].label} · calendar year of payoff · loans in the analysis horizon · estimated CPR proxy (original loan amounts)`;
     document.getElementById("acpr-lead").textContent = `Share of each year's estimated opening balance that was paid off during the year: ${C.bank_name}'s loans in the analysis horizon (the same loans as the paid-in-full rate chart below) and ` +
       (A_.benchmark ? "the industry-matched SBA benchmark (SBA 7(a) loans in the bank's industries in the same horizon, the same loan segment and N/A option)." : "no SBA benchmark for this selection.");
-    document.getElementById("acpr-cum").innerHTML = !CU.available ? `<strong>Average Implied CPR</strong><p class="muted">${esc(CU.reason)}</p>` + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join("") :
-      `<strong>Average Implied CPR, ${esc(CU.period)}</strong> <span class="muted">${esc(CU.formula)}, N = ${CU.n}</span>` +
+    // Average Implied CPR (rule C-11) for the selected N (rule C-13): every N's average is in the payload, computed
+    // server-side from the same annual rates, so changing N sends no request and recalculates nothing.
+    const renderAvg = (CU) => {
+      const yrsUsed = CU.available ? CU.n : 0;
+      const basis = CU.window_period ? `<p class="fine" id="acpr-n-basis">Averaging period: ${esc(CU.window_period)} &middot; N selected: ${CU.n_selected} &middot; years averaged: ${yrsUsed}` +
+        ((CU.missing_years || []).length ? ` &middot; no annual rate (left out): ${CU.missing_years.join(", ")}` : "") + `</p>` : "";
+      document.getElementById("acpr-cum").innerHTML = (!CU.available ? `<strong>Average Implied CPR</strong><p class="muted">${esc(CU.reason)}</p>` + basis + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join("") :
+      `<strong>Average Implied CPR, ${esc(CU.period)}</strong> <span class="muted">${esc(CU.formula)}, N = ${CU.n}</span>` + basis +
       `<div class="acpr-tiles"><div><span class="muted">${esc(C.bank_name)}</span><strong style="color:${BLUE}">${esc(CU.bank_text)}</strong></div>` +
       (A_.benchmark ? `<div><span class="muted">SBA benchmark</span><strong style="color:${ORANGE}">${esc(CU.sba_text)}</strong></div>` +
         `<div><span class="muted">Difference</span><strong>${CU.diff_pp === null ? "–" : (CU.diff_pp > 0 ? "+" : CU.diff_pp < 0 ? "−" : "") + Math.abs(CU.diff_pp).toFixed(2) + " pp"}</strong></div>` : "") +
-      `</div><p>${esc(CU.text)}</p>` + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join("");
+      `</div><p>${esc(CU.text)}</p>` + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join(""));
+    };
+    renderAvg(A_.average);
+    if (NI) {
+      const box = document.getElementById("acpr-n"), inp = document.getElementById("acpr-n-in"), msg = document.getElementById("acpr-n-msg");
+      const top = A_.averages[String(NI.max)];
+      box.hidden = false; inp.min = NI.min; inp.max = NI.max; inp.value = NI.selected;
+      document.getElementById("acpr-n-max").textContent = `maximum ${NI.max}` + (top && top.window_period ? ` (${top.window_period}: the completed calendar years available in the selected period, from ${NI.floor})` : "") + `; default ${NI.default}`;
+      const say = (t) => { msg.hidden = !t; msg.textContent = t || ""; };
+      say(NI.message);
+      const keep = (n) => {                       // the link and every form of the page carry N (saving records it)
+        const u = new URL(window.location.href); u.searchParams.set("cpr_n", String(n)); history.replaceState(null, "", u);
+        document.querySelectorAll("form").forEach((f) => {
+          if (!f.querySelector('input[name="period"]')) return;
+          let h = f.querySelector('input[name="cpr_n"]');
+          if (!h) { h = document.createElement("input"); h.type = "hidden"; h.name = "cpr_n"; f.appendChild(h); }
+          h.value = String(n);
+        });
+      };
+      const apply = () => {
+        const t = inp.value.trim();
+        if (!/^[0-9]+$/.test(t) || +t < NI.min || +t > NI.max) {
+          say(`N must be a whole number from ${NI.min} to ${NI.max} for this horizon. ` + (t === "" ? "Enter a value." : `"${t}" is not valid.`) +
+            ` The average shown is still for N = ${NI.selected}.`);
+          return;
+        }
+        NI.selected = +t; say(""); renderAvg(A_.averages[String(NI.selected)]); keep(NI.selected);
+      };
+      inp.addEventListener("change", apply);
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } });
+    }
     const part = (c) => Y[c.p1DataIndex] && Y[c.p1DataIndex].partial;
     const set = (label, key, color) => Object.assign(line(label, Y.map((r) => num(r[key])), color, false), {
       pointRadius: Y.map((r) => r.partial ? 4 : 3), pointHoverRadius: 6, pointBackgroundColor: Y.map((r) => r.partial ? "#fff" : color),
@@ -866,60 +864,31 @@
   }
 
   const SP = P.static_pool || null;
-  let spSel = SP ? new Set(SP.default_vintages) : new Set(), spUnit = "pct";
-  function spColor(y) {
-    const V = SP.vintages, a = V[0].year, b = V[V.length - 1].year, t = b > a ? (y - a) / (b - a) : 0;
-    const c0 = [11, 45, 84], c1 = [111, 168, 220];
-    return "rgb(" + c0.map((x, i) => Math.round(x + (c1[i] - x) * t)).join(",") + ")";
-  }
+  let spUnit = "pct";
+  // Static pool tab (client request 16 December 2026): the Workbook tables only; the vintage curves, the pooled
+  // loan-age card and the Implied CPR by loan age card were removed. Every figure comes from the payload.
   function staticPool() {
-    const lim = document.getElementById("sp-limit"), body = document.getElementById("sp-body"), tabs = document.getElementById("sp-tables");{% if payload.loan_age %}
-    loanAge();{% endif %}
-{% if payload.implied_cpr %}    impliedCpr();
-{% endif %}    if (!SP || !SP.vintages.length) {
-      body.hidden = true; tabs.hidden = true; lim.hidden = false;
+    const lim = document.getElementById("sp-limit"), tabs = document.getElementById("sp-tables");
+    if (!SP || !SP.vintages.length) {
+      tabs.hidden = true; lim.hidden = false;
       lim.textContent = !SP ? "Static pool figures were not stored with this saved analysis (earlier dashboard version). Start a new analysis for the same criteria to see them."
         : "No static pool: the bank has no loans first disbursed in " + SP.years[0] + "–" + SP.years[SP.years.length - 1] + ", the years covered by the workbook's ChargeOffsByVintage sheet.";
       return;
     }
-    body.hidden = false; tabs.hidden = false; lim.hidden = true;
-    const V = SP.vintages, last = SP.last_observed_year;
+    tabs.hidden = false; lim.hidden = true;
+    const V = SP.vintages;
     const early = (v) => v.year < SP.pif_dates_from;          // prepayment timing distorted by the release's PIF dating
-    document.getElementById("sp-chips").innerHTML = V.map((v) => `<button type="button" class="chip sp-chip${spSel.has(v.year) ? " on" : ""}" data-y="${v.year}" aria-pressed="${spSel.has(v.year)}">` +
-      `<span class="sw" style="background:${spColor(v.year)}"></span>${esc(yl(v.year))}</button>`).join("");
-    document.querySelectorAll(".sp-chip").forEach((b) => b.addEventListener("click", () => {
-      const y = +b.dataset.y; if (spSel.has(y)) spSel.delete(y); else spSel.add(y); staticPool(); }));
-    document.getElementById("sp-sel-note").textContent = `Default selection: the two largest vintages by original gross amount in each portfolio-age band (${SP.band_labels.join("; ")}). ` +
-      `All ${V.length} vintages are available; select or clear any of them. Hollow markers: vintages with fewer than 10 loans (small samples).` + (V.some(early) ? ` Dashed prepayment curves: vintages disbursed before ${SP.pif_dates_from} (see the paid-in-full dates note).` : "");
-    const shown = V.filter((v) => spSel.has(v.year));
-    const maxK = Math.max(0, ...(shown.length ? shown : V).map((v) => v.curve_pif.length - 1)), ks = Array.from({length: maxK + 1}, (_, k) => k);
-    const ds = (key) => shown.map((v) => {
-      const flag = key === "curve_pif" && early(v);
-      const d = line(yl(v.year) + " vintage", ks.map((k) => k < v[key].length ? v[key][k] : null), spColor(v.year), flag,
-        ks.map((k) => k < v[key].length ? `calendar year ${yl(v.year + k)} · orig. ${money(v.orig_mm * 1e6)} · ${int(v.loans)} loans` +
-          (flag ? ` · payoffs before ${SP.pif_dates_from} are dated ${SP.pif_dates_from} in the SBA data` : "") : ""));
-      d.spanGaps = false; d.pointRadius = 2;
-      if (v.loans < 10) { d.pointBackgroundColor = "#ffffff"; d.pointRadius = 3; }
-      return d;
-    });
-    const opt = {fmt: pct, options: {interaction: {mode: "nearest", intersect: false},
-      scales: {x: {grid: {display: false}, title: {display: true, text: "Years since first disbursement", color: MUTED}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true}},
-               y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}};
-    chart("c-sp-pif", "line", ks, ds("curve_pif"), opt);
-    chart("c-sp-co", "line", ks, ds("curve_co"), opt);
-    [charts["c-sp-pif"], charts["c-sp-co"]].forEach((c) => { c.options.plugins.legend.display = false; c.update(); });
-    const young = V.filter((v) => last - v.year < 5).map((v) => yl(v.year)), old = V.filter(early);
+    const old = V.filter(early);
     document.getElementById("sp-caveats").innerHTML = [
+      "Prepayment: paid in full by vintage and paid-in-full year: original gross amount of the vintage's loans with a paid-in-full date, by the year they were paid in full; % = ÷ the vintage's original gross amount.",
+      "Loss: gross charge-off amount, by charge-off year; % = ÷ the vintage's original gross amount. A loss measure, not a default rate: % Cum. Defaulted (Vintages and Executive Portfolio) is the default-rate measure and is not shown here.",
       ...(old.length ? [`Paid-in-full dates: the SBA FOIA data have no paid-in-full date before ${SP.pif_dates_from}, and historical paid-in-full dates are concentrated in ${SP.pif_dates_from}: loans paid in full earlier carry a ${SP.pif_dates_from} date. ` +
-        `For the ${old.length} vintage(s) disbursed before ${SP.pif_dates_from} (dashed prepayment curves, marked in the table), the cumulative paid-in-full total is preserved, but the timing of their payoffs before ${SP.pif_dates_from} is not reliable and should not be read from the curves. Charge-off dates are not affected.`] : []),
-      `Seasoning: each curve ends at ${yl(last)}, the last year observed, so recent vintages have short curves${young.length ? " (" + young.join(", ") + ": under 5 years)" : ""}. ` +
-        "They have had less time to pay off or charge off; compare vintages at the same number of years since disbursement. Years not yet observed are not shown and are not treated as zero.",
-      ...(PY ? [`${yl(last)} is a partial year (through ${PY.through}): the last point of every curve covers part of that year only, and the ${yl(last)} vintage holds loans first disbursed through that date.`] : []),
-      "Year 0 is the calendar year of first disbursement, so it covers less than a full year for most loans.",
+        `For the ${old.length} vintage(s) disbursed before ${SP.pif_dates_from} (marked in the prepayment table), the cumulative paid-in-full total is preserved, but the year in which their payoffs before ${SP.pif_dates_from} occurred is not reliable. Charge-off dates are not affected.`] : []),
+      "Recent vintages have had less time to pay off or charge off; compare vintages at the same number of years since disbursement. Years not yet observed are blank, not zero.",
       "Paid in full counts loans repaid early or at maturity (the FOIA data do not distinguish them), by paid-in-full date. The status-based \"Paid in full by vintage\" chart under Supplementary analysis counts loans by status.",
       "Charge-offs are gross: the FOIA data have no recoveries, so net losses cannot be shown.",
-      "All percentages use original gross amounts, not current balances or outstanding principal. Each curve's last point equals the workbook's cumulative column (F).",
-      "Bank only: FalconBridge's workbook has no SBA static pool, so there is no benchmark comparison here.",
+      "All percentages use original gross amounts, not current balances or outstanding principal.",
+      "Bank only: FalconBridge's workbook has no SBA static pool, so there is no benchmark comparison here (the SBA static pool is under Benchmark Analysis).",
       ...(SP.excluded_loans ? [`${int(SP.excluded_loans)} loan(s) whose industry is not on the workbook's industry list are excluded, as in the workbook (Sector_Pick).`] : []),
     ].map((t) => `<li>${esc(t)}</li>`).join("");
     document.querySelectorAll("#sp-unit button").forEach((b) => b.classList.toggle("on", b.dataset.u === spUnit));
@@ -938,80 +907,6 @@
       `Vintages with no loans and the empty columns before ${first} are omitted. "–" = zero in the workbook. Charge-off % cells before the vintage year are blank, as in the workbook.` +
       Object.entries(gap).map(([y, c]) => ` ‡ ${yl(+y)} Charge-offs ($mm): calculated by the same annual sum as every other row (SUM of the year columns); the corresponding cell (${c}) has no formula in FalconBridge's original workbook.`).join("") + pyNote();
   }
-{% if payload.loan_age %}  // approved methodology (8 December 2026): pooled cumulative prepayment / loss by loan age
-  function loanAge() {
-    const LG = P.loan_age, F_ = LG.flags, ML = LG.settings.min_loans, IND = LG.indicators;
-    const idx = LG.curves.ages.map((_, i) => i).filter((i) => !F_[i].suppressed);       // suppressed ages: kept, not shown
-    const A = idx.map((i) => LG.curves.ages[i]), F = idx.map((i) => F_[i]);
-    const sup = document.getElementById("la-suppressed");
-    sup.hidden = !LG.suppression_text; sup.textContent = LG.suppression_text || "";
-    document.getElementById("la-body").hidden = !A.length; document.getElementById("la-limit").hidden = !!A.length;
-    if (!A.length) { document.getElementById("la-limit").textContent = "No loan age is shown for this bank with these settings."; return; }
-    const tagW = `<span class="tag-s la-warn">${esc(IND.pif_dated_2005.label)}</span>`, tagI = `<span class="tag-s la-info">${esc(IND.pre_pif_vintages.label)}</span>`;
-    const ks = A.map((a) => a.age), ex = A.map((a, i) => `${a.n_vintages} vintage${a.n_vintages === 1 ? "" : "s"} / ${int(a.loans)} loans` + (F[i].small_sample ? " · small sample" : ""));
-    const ds = (key, label, color, pif) => { const d = line(label, A.map((a) => a[key]), color, false,
-      ex.map((t, i) => t + (pif && F[i].pif_dated_2005 ? " · " + IND.pif_dated_2005.label : "") + (pif && F[i].pre_pif_vintages ? " · " + IND.pre_pif_vintages.label : "")));
-      d.pointBackgroundColor = F.map((f) => f.small_sample ? "#ffffff" : color); d.pointRadius = F.map((f) => f.small_sample ? 3 : 2); return d; };
-    const opt = {fmt: pct, options: {scales: {x: {grid: {display: false}, title: {display: true, text: "Years since first disbursement", color: MUTED}, ticks: {color: MUTED, maxRotation: 0, autoSkip: true}},
-      y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}};
-    chart("c-la-pif", "line", ks, [ds("prepay_pct", "Cumulative prepayment %", BLUE, true)], opt);
-    chart("c-la-co", "line", ks, [ds("loss_pct", "Cumulative loss %", ORANGE, false)], opt);
-    const rng = (v) => v.length ? `${v[0]}–${v[v.length - 1]} (${v.length})` : "none (0)";
-    document.getElementById("t-la").innerHTML = table(["Age", "Contributing vintages", "Eligible loans", "Original ($mm)", "Cum. prepaid ($mm)", "Prepay %",
-      "Prepayment data quality", "Cum. gross charge-off ($mm)", "Loss %", "Flags"], A.map((a, i) => ({cells: [String(a.age), esc(rng(a.vintages)), int(a.loans), a.orig_mm.toFixed(3),
-      a.prepay_num_mm.toFixed(3), pct(a.prepay_pct), [F[i].pif_dated_2005 ? tagW : "", F[i].pre_pif_vintages ? tagI : ""].filter(Boolean).join(" ") || "–",
-      a.loss_num_mm.toFixed(3), pct(a.loss_pct), F[i].small_sample ? '<span class="tag-s">small sample</span>' : "–"]})), "la");
-    const nW = F.filter((f) => f.pif_dated_2005).length, nI = F.filter((f) => f.pre_pif_vintages).length, small = F.filter((f) => f.small_sample).length;
-    document.getElementById("la-caveats").innerHTML = [
-      esc(`${LG.label}. Settings: ${LG.settings_text}`),
-      ...(LG.suppression_text ? [esc(LG.suppression_text)] : []),
-      esc("Each age pools the bank's vintages observed through that many years since first disbursement, so older ages rest on fewer, older vintages (contributing vintages and eligible loans in the table). An age no vintage has reached is not shown and is not treated as zero."),
-      ...(small ? [esc(`Small sample (${small} age(s); hollow markers): fewer than ${ML} loans in the contributing vintages.`)] : []),
-      ...(nW ? [`${tagW} (prepayment only; ${nW} age(s)): ${esc(IND.pif_dated_2005.text)}`] : []),
-      ...(nI ? [`${tagI} (prepayment only, informational; ${nI} age(s)): ${esc(IND.pre_pif_vintages.text)}`] : []),
-      esc("Charge-off dates are not affected by the paid-in-full dating: neither indicator applies to loss. Charge-offs are gross: the FOIA data have no recoveries, so net losses cannot be shown. All percentages use original gross amounts, not current balances."),
-    ].map((t) => `<li>${t}</li>`).join("");
-  }
-{% endif %}{% if payload.implied_cpr %}  // R-17 Implied CPR by loan age (webapp/implied_cpr.py; display copy, computed server-side from the payload's own
-  // static-pool cells and displayed pooled loan-age curves): 1 - (1 - s)^(1/k); a reason replaces any value not computed
-  function impliedCpr() {
-    const IC = P.implied_cpr, L = IC.labels;
-    const tagW = `<span class="tag-s la-warn">${esc(L.warn)}</span>`, tagI = `<span class="tag-s la-info">${esc(L.pre)}</span>`;
-    const ageTxt = (ks) => ks.length > 1 ? `ages ${ks[0]}\u2013${ks[ks.length - 1]}` : `age ${ks[0]}`;
-    const val = (c) => c ? (c.reason_text ? `<span class="muted why">${esc(c.reason_text)}</span>` : pct(c.cpr) + (c.warn ? ' <span class="tag-s la-warn" title="' + esc(L.warn) + '">\u26a0</span>' : "")) : "";
-    const grid = (side) => {
-      const V = side.vintages, maxK = Math.max(0, ...V.map((v) => v.cells.length - 1)), ks = Array.from({length: maxK + 1}, (_, k) => k);
-      const rows = V.map((v) => ({cls: v.pre_pif ? "muted" : "", cells: [esc(yl(v.vintage)) + (v.pre_pif ? " " + tagI : "") + (v.warn_ages.length ? ` ${tagW} <span class="why">(${ageTxt(v.warn_ages)})</span>` : ""), v.orig_mm.toFixed(3)]
-        .concat(ks.map((k) => val(v.cells[k])))}));
-      if (side.pooled) rows.push({cls: "cpr-pool", cells: ["Pooled (loan-age curve)", "\u2013"].concat(ks.map((k) => {
-        const c = side.pooled[k]; if (!c) return '<span class="muted why">not observed</span>';
-        return val(c) + (c.reason ? "" : `<br><small>${c.n_vintages} vintages</small>`) + (c.info && !c.reason ? " " + `<span class="tag-s la-info" title="${esc(L.pre)}">i</span>` : "") + (c.small && !c.reason ? ' <span class="tag-s">small sample</span>' : ""); }))});
-      return table(["Vintage", "Orig ($mm)"].concat(ks.map((k) => "Age " + k)), rows, "sp");
-    };
-    document.getElementById("cpr-sub").textContent = `${IC.formula}; ${IC.age_definition}. Rows: vintages, most recent first; the pooled row (separated) is the pooled loan-age curve's own population.`;
-    document.getElementById("t-cpr-bank").innerHTML = grid(IC.bank);
-    const sb = document.getElementById("cpr-sba-block");
-    sb.hidden = !IC.sba;
-    if (IC.sba) {
-      document.getElementById("cpr-sba-sub").textContent = "SBA static pool triangle and SBA pooled loan-age curve (SBA static pool section), the same definitions as the bank." + (IC.sba.horizon_note ? " " + IC.sba.horizon_note : "");
-      document.getElementById("t-cpr-sba").innerHTML = grid(IC.sba);
-    }
-    const anyW = [IC.bank].concat(IC.sba ? [IC.sba] : []).some((x) => x.vintages.some((v) => v.warn_ages.length) || (x.pooled || []).some((c) => c.warn));
-    const anyI = [IC.bank].concat(IC.sba ? [IC.sba] : []).some((x) => x.vintages.some((v) => v.pre_pif) || (x.pooled || []).some((c) => c.info));
-    document.getElementById("cpr-notes").innerHTML = [
-      `<strong>Formula:</strong> ${esc(IC.formula)}. The share is the cumulative paid-in-full % of the static pool (each vintage: its running total through calendar year vintage + k, the Workbook prepayment table and curves; pooled: the displayed pooled loan-age curve point). No other assumption is made.`,
-      `<strong>Loan age:</strong> ${esc(IC.age_definition)}.`,
-      `<strong>Not computed (reason shown):</strong> ${esc(IC.reasons.no_seasoning)}; ${esc(IC.reasons.partial_year)} (the cell in the partial as-of year, ${esc(String(IC.last_observed_year))}, when the AsOfDate is not 31 December); ${esc(IC.reasons.no_originations)}; ${esc(IC.reasons.invalid_share)} (outside 0\u2013100%); pooled ages suppressed by the loan-age display rule (fewer contributing vintages than the minimum). A share of 100% gives a CPR of 100%.`,
-      IC.bank.pooled ? `<strong>Pooled row:</strong> the bank's pooled loan-age curve with its settings: ${esc(IC.bank.settings_text || "")}` : `<strong>Pooled row:</strong> not shown here: the pooled loan-age curve is not displayed in this view{{ " (a saved analysis holds the static pool only)" if saved else "" }}.`,
-      ...(IC.sba && IC.sba.pooled ? [`<strong>SBA pooled row:</strong> the SBA pooled loan-age curve with its settings: ${esc(IC.sba.settings_text || "")}.`] : []),
-      ...(anyW ? [`${tagW} (\u26a0 on a cell): ${esc("a vintage with vintage + age < " + IC.pif_dates_from + ": payoffs that occurred within that window are recorded in " + IC.pif_dates_from + ", so the cumulative share, and the CPR from it, is understated.")}`] : []),
-      ...(anyI ? [`${tagI} (grey rows; \u201ci\u201d on a pooled cell): ${esc("a vintage first disbursed before " + IC.pif_dates_from + "; its cumulative total is complete but the timing of early payoffs is approximate.")}`] : []),
-      "Display only: not part of saved analyses, audit downloads or the Excel workbook.",
-    ].map((t) => `<li>${t}</li>`).join("");
-  }
-{% endif %}  document.querySelectorAll("[data-sp]").forEach((b) => b.addEventListener("click", () => {
-    if (!SP) return;
-    spSel = new Set(b.dataset.sp === "all" ? SP.vintages.map((v) => v.year) : b.dataset.sp === "none" ? [] : SP.default_vintages); staticPool(); }));
   document.querySelectorAll("#sp-unit button").forEach((b) => b.addEventListener("click", () => { spUnit = b.dataset.u; staticPool(); }));
 
   // ------------------------------------------------------------ Benchmark Analysis
