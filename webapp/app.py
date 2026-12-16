@@ -627,7 +627,7 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
                   state: str = Form(...), cert: str = Form(""), loc: list[str] = Form(default=[]),
                   threshold: str = Form(""), view: str = Form("both"), horizon: str = Form(""),
                   hstart: str = Form(""), hend: str = Form(""), hpin: str = Form(""), seg: str = Form(""), na: str = Form(""),
-                  cpr_n: str = Form("")):
+                  cpr_n: str = Form(""), sba_ind: str = Form(""), sba_n: str = Form("")):
     """Step 7: saves the analysis under its analysis horizon (Full history when none is selected). The horizon is
     resolved on the server, must match the window shown when one is pinned, and is recorded both as selected and as
     resolved. An invalid or empty selection saves nothing (never Full history instead)."""
@@ -657,13 +657,25 @@ def save_analysis(request: Request, token: str = Form(""), period: str = Form(..
             raise HTTPException(400, "Not saved: " + ni["message"].replace(" is shown.", " would be shown.") +
                                 " Nothing was saved and no workbook was generated.")
         n_saved = ni["selected"] if ni else None
+    sba_saved = None                                 # the SBA industry section's industry and N (16 December 2026)
+    if M.approved() and (sba_ind or sba_n.strip()):
+        try:
+            _, sec = AN.sba_industry(period, sel, h, sba_ind or None)
+        except ValueError as e:
+            raise HTTPException(400, f"Not saved: {e} Nothing was saved and no workbook was generated.")
+        sv = ICPR.sba_view(sec, h, sba_n, sba_ind or None)
+        si = (sv.get("annual") or {}).get("n_input")
+        if si and si["message"]:
+            raise HTTPException(400, "Not saved (SBA industry section): " + si["message"].replace(" is shown.", " would be shown.")
+                                + " Nothing was saved and no workbook was generated.")
+        sba_saved = {"industry": sba_ind, "n": si["selected"] if si else None}
     job = submit_job(user, period, sel, cert, loc, t, h)
     selection = {"kind": h["kind"], "start": hstart or None, "end": hend or None} if h["kind"] == "custom" \
         else {"kind": h["kind"]}
-    a = SV.save(user, payload, job["id"], view if view in VIEWS else "both", selection, cpr_n=n_saved)
+    a = SV.save(user, payload, job["id"], view if view in VIEWS else "both", selection, cpr_n=n_saved, sba=sba_saved)
     audit(user, "save_analysis", analysis=a["id"], job=job["id"], period=period, bank_name=sel["bank_name"],
           bank_state=sel["bank_state"], cert=sel["cert"], threshold=t, horizon=h["kind"],
-          hstart=h["start"] if h["filter"] else None, hend=h["end"] if h["filter"] else None, cpr_n=n_saved)
+          hstart=h["start"] if h["filter"] else None, hend=h["end"] if h["filter"] else None, cpr_n=n_saved, sba=sba_saved)
     return RedirectResponse(f"/analyses/{a['id']}", status_code=303)
 
 
@@ -704,6 +716,7 @@ def open_analysis(request: Request, analysis_id: str, view: str = "", tab: str =
     return page(request, "dashboard.html", payload=shown, data=json.dumps(shown, default=str),
                 view=view if view in VIEWS else a["view"], tab=tab, threshold_error=None,
                 saved={"id": a["id"], "created": a["created"], "job": job, "basis": b, "legacy": not a.get("basis"),
+                       "sba_industry": a.get("sba_industry"), "sba_n": a.get("sba_n"),
                        "version_changes": SV.version_changes(b, AN.current_versions()),
                        "methodology_note": M.SAVED_NOTE if M.approved() else None},
                 form={"period": c["period"], "name": c["bank_name"], "state": c["bank_state"], "cert": c["cert"] or "",
@@ -982,6 +995,74 @@ def dashboard_exact_loan_age_csv(request: Request, period: str, name: str, state
     fname = re.sub(r"[^A-Za-z0-9]+", "_", f"{sel['bank_name']}_{sel['bank_state']}_{period}_exact_loan_age").strip("_")
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{fname}.csv"'})
+
+
+def _json_refusal(status, detail):
+    """A refusal of the SBA industry section's on-request routes, as JSON so the page can state the reason."""
+    return JSONResponse({"detail": detail}, status_code=status)
+
+
+@app.get("/dashboard/prepayment/sba-industry")
+def dashboard_sba_industry(request: Request, period: str, name: str, state: str, cert: str = "",
+                           loc: list[str] = Query(default=[]), horizon: str = "", hstart: str = "", hend: str = "",
+                           hpin: str = "", threshold: str = "", seg: str = "", na: str = "", industry: str = "",
+                           sba_n: str = ""):
+    """SBA-only industry section (client request 16 December 2026), on request: the lender's industries under the
+    page's criteria (the dropdown) and the selected industry's SBA figures, every N's average included (N then changes
+    on the page without a request). industry "" = All Industries. Nothing is stored."""
+    current_user(request)
+    valid_period(period)
+    if not M.approved():
+        return _json_refusal(404, "Not available.")
+    try:
+        sel = GB.resolve(period, name, state, cert or None, loc or None)
+    except GB.SelectionError:
+        return _json_refusal(400, "Lender identity is ambiguous.")
+    try:
+        h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
+    except GB.HZ.HorizonError as e:
+        return _json_refusal(400, f"Analysis horizon not valid: {e}")
+    try:
+        industries, sec = AN.sba_industry(period, sel, h, industry or None)
+    except ValueError as e:
+        return _json_refusal(400, str(e))
+    return {"industries": industries, "view": ICPR.sba_view(sec, h, sba_n, industry or None),
+            "source": "Calculated on request from the release"}
+
+
+@app.get("/analyses/{analysis_id}/prepayment/sba-industry")
+def analysis_sba_industry(request: Request, analysis_id: str, industry: str | None = None, sba_n: str = ""):
+    """The same for a saved analysis: calculated on request from the source release with the saved criteria and
+    frozen AsOfDate, only when that source is provably the one the analysis was saved from (saved_source_problems);
+    otherwise refused with the reason (never a newer dataset). industry None = the industry saved with the analysis."""
+    user, a = owned_analysis(request, analysis_id)
+    if not M.approved():
+        return _json_refusal(404, "Not available.")
+    c = a["criteria"]
+    if industry is None:
+        industry = a.get("sba_industry") or ""
+    try:
+        sel = GB.resolve(c["period"], c["bank_name"], c["bank_state"], c["cert"] or None,
+                         c["location_ids"] if c["status"] == "RESTRICTED_TO_LOCATION_IDS" else None)
+    except GB.SelectionError:
+        return _json_refusal(409, "The saved lender identity no longer resolves in this release.")
+    horz = (a["payload"].get("criteria") or {}).get("horizon") or SV.basis_of(a)["horizon"]
+    ext, _ = AN.bank_data(c["period"], sel)
+    rows = (GB.HZ.select_disclosed(ext["rows"], horz)[0] if horz.get("filter") or GB.HZ.is_consolidated(horz)
+            else ext["rows"])
+    problems, _ = saved_source_problems(a, c["period"], ext, rows)
+    del ext, rows
+    if problems:
+        return _json_refusal(409, "The SBA industry section is calculated from the source release, which cannot be "
+                                 "verified as this analysis's source: " + "; ".join(problems) + ". Nothing else changes.")
+    try:
+        industries, sec = AN.sba_industry(c["period"], sel, horz, industry or None,
+                                          date.fromisoformat(a["payload"]["criteria"]["as_of"]), live=False)
+    except ValueError as e:
+        return _json_refusal(400, str(e))
+    return {"industries": industries, "view": ICPR.sba_view(sec, horz, sba_n or a.get("sba_n"), industry or None),
+            "source": f"Calculated on request from release {c['period']} (verified as the saved source); not part of "
+                      "the saved figures"}
 
 
 @app.get("/analyses/{analysis_id}/prepayment/industries")

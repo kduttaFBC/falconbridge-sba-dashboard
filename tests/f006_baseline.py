@@ -162,7 +162,14 @@ def without_static_pool(html):
         if a in html and b in html:
             i, j = html.index(a), html.index(b)
             html = html[:i] + html[j:]
-    return html.replace(OLD_STATIC_POOL_COMMENT, "")
+    html = html.replace(OLD_STATIC_POOL_COMMENT, "")
+    # Release 2 (owner, 16 December 2026): the dashboard filter-bar label "Analysis horizon" reads "Loan Origination";
+    # the only wording change, mapped back so the rest of the page is still compared byte for byte
+    return html.replace(NEW_FILTER_LABEL, OLD_FILTER_LABEL)
+
+
+OLD_FILTER_LABEL = '<span class="inline">Analysis horizon</span>'
+NEW_FILTER_LABEL = '<span class="inline">Loan Origination</span>'
 
 
 def same_book(new, old):

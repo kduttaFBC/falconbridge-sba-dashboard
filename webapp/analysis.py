@@ -773,6 +773,29 @@ def prepayment_industry_year(period, sel, horz, year, as_of=None):
     return PP.industry_year(rows, as_of, year, release)
 
 
+def sba_industry(period, sel, horz, industry=None, as_of=None, live=True):
+    """The SBA-only industry section for one of the lender's industries (None = All Industries), on request: the same
+    analysis rows and SBA source as prepayment() / prepayment_industry_year() above (the source is the page's own,
+    normally cached), through prepayment.sba_population. Returns (industries, section); section None when the
+    selection has no SBA benchmark (earlier criteria with a filtering horizon: Full history only, U-7)."""
+    ext, lists_all = bank_data(period, sel)
+    as_of = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
+    horz = horz or horizon(period)
+    cons = HZ.is_consolidated(horz)
+    rows = HZ.select_disclosed(ext["rows"], horz)[0] if (horz.get("filter") or cons) else ext["rows"]
+    industries = sorted({r[C.F_SECTOR] for r in rows})
+    del ext, lists_all, rows        # holds no lender records while the SBA source is looked up
+    if cons:                        # sba_source takes _sba_lock itself; never AN._lock here
+        release = sba_source(period, horz, "pp", industries)   # N/A per the criteria (h["include_na"])
+    elif horz.get("filter"):
+        return industries, None
+    else:
+        release = PP.release_grid(GB.periods()[period], progress=lambda *_: None)
+        if live:                    # earlier criteria, live page: the approved R-5 benchmark industries (as the page's)
+            industries = NX.benchmark_industries(industries)
+    return industries, PP.sba_population(release, industries, industry, as_of)
+
+
 def horizon_disclosure(period, sel, horz, rows_all, rows, excluded, bdata, as_of, n_industries):
     """Step 5 disclosures of the analysis horizon, from the generator's horizon_report module (Step 6), so the
     workbook's Analysis_Horizon sheet and the dashboard share one implementation."""

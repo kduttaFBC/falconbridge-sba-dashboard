@@ -355,6 +355,28 @@ def panel(rows, as_of, release=None, benchmark_note=None):
     return out
 
 
+def sba_population(release, industries, industry, as_of):
+    """The SBA-only industry section (client request 16 December 2026): the annual figures of the eligible SBA loans in
+    one of the lender's industries, or in all of them (industry None: the combined loans, add() of the industry grids,
+    exactly the benchmark of panel()). release: the industry grids of the SBA loans meeting the analysis criteria (the
+    same object panel() uses, already built for the page). Years: the population's own, from its first activity year
+    (rates()). loans / orig: every eligible loan of the population, including any first disbursed after the AsOfDate
+    (date exceptions: counted here, in no year). Nothing is scanned or cached."""
+    if industry is not None and industry not in industries:
+        raise ValueError("The industry is not one of the lender's industries under the selected criteria.")
+    g = add(release["industries"], industries) if industry is None else release["industries"].get(industry)
+    if g is None or not g["loans"]:
+        return {"engine": ENGINE_VERSION, "available": False, "industry": industry,
+                "reason": "No eligible SBA 7(a) loans in this industry meet the selected criteria, so no rates or "
+                          "annual figures are shown."}
+    res = rates(g, as_of)
+    return {"engine": ENGINE_VERSION, "available": True, "industry": industry, "as_of": as_of.isoformat(),
+            "rows": [{k: r[k] for k in ROW_KEYS} for r in res["rows"]],
+            "loans": g["loans"], "orig": sum(g["orig"].values()) + g["dx_disbursed_after_amt"],
+            "date_exceptions": {"loans": g["dx_disbursed_after"], "orig": g["dx_disbursed_after_amt"]},
+            "checks": _checks(g)}
+
+
 def industry_rows(lg, as_of, year, release=None):
     """Each of the lender's industries with an opening balance in `year`: the lender's figures for that year and, when
     release is given, the same industry's SBA figures (all eligible SBA loans in it) for the same year. The same

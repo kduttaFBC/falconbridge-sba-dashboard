@@ -89,7 +89,7 @@
   <form method="get" action="/dashboard" class="tform" id="hform">{{ hidden(form, with_horizon=false) }}
     <input type="hidden" name="threshold" value="{{ form.threshold }}">
     <input type="hidden" name="tab" value="{{ tab }}" class="keep-tab">
-    <span class="inline">Analysis horizon</span>
+    <span class="inline">Loan Origination</span>
     <span class="chips">{% for k, label in horizon_kinds %}{% if k != "custom" %}<button type="submit" name="horizon" value="{{ k }}" class="chip{% if form.horizon == k %} on{% endif %}">{{ label }}</button>{% endif %}{% endfor %}
       <button type="button" class="chip{% if form.horizon == 'custom' %} on{% endif %}" id="hcustom-btn" aria-expanded="{{ 'true' if form.horizon == 'custom' else 'false' }}">Custom date range&hellip;</button></span>
   </form>
@@ -229,6 +229,22 @@
       <div class="acpr-pick"><label class="inline">Explain a year <select id="acpr-sel" aria-label="Annual Implied CPR: year to explain"></select></label> <span class="muted">or select a point on the chart</span></div>
       <div class="acpr-detail" id="acpr-detail" aria-live="polite"></div>
       <ul class="facts-list caveat" id="acpr-notes"></ul>
+    </section>
+    <section class="card" id="sbai-card" data-src="{% if saved %}/analyses/{{ saved.id }}/prepayment/sba-industry?{% else %}/dashboard/prepayment/sba-industry?{{ query }}&{% endif %}"><style>#sbai-card .acpr-pick { margin: .6rem 0 .3rem; } #sbai-card .acpr-tiles { display: flex; gap: 2rem; flex-wrap: wrap; margin: .4rem 0; } #sbai-card .acpr-tiles div { min-width: 8rem; } #sbai-card .acpr-tiles strong { display: block; font-size: 1.35rem; } #sbai-card .acpr-detail { border: 1px solid var(--line, #e3e7ec); border-radius: 8px; padding: .7rem .9rem; } #sbai-card .acpr-n { margin: .5rem 0; } #sbai-card h3 { margin: 14px 0 6px; }</style>
+      <div class="sec-head"><h2>SBA benchmark Annual Implied CPR by industry</h2><span class="muted" id="sbai-sub">SBA benchmark only</span></div>
+      <div><label class="inline" for="sbai-ind">Industry</label> <select id="sbai-ind" aria-label="SBA benchmark industry"><option value="">All Industries</option></select> <span class="muted" id="sbai-status" aria-live="polite"></span></div>
+      <p class="fine" id="sbai-pop"></p>
+      <div class="acpr-n" id="sbai-n" hidden><label class="inline" for="sbai-n-in">Average Implied CPR over the most recent</label>
+        <input type="number" id="sbai-n-in" min="2" step="1" inputmode="numeric" style="width:5em" aria-describedby="sbai-n-max sbai-n-msg">
+        <span>completed calendar years (N)</span> <span class="muted" id="sbai-n-max"></span>
+        <p class="warn" id="sbai-n-msg" role="alert" hidden></p></div>
+      <div class="acpr-detail" id="sbai-cum" aria-live="polite"></div>
+      <p class="limit" id="sbai-unavail" hidden></p>
+      <div class="cv" id="sbai-cv"><canvas id="c-sbai" role="img" aria-label="SBA benchmark Annual Implied CPR by calendar year for the selected industry"></canvas></div>
+      <div class="acpr-pick"><label class="inline">Explain a year <select id="sbai-sel" aria-label="SBA industry: year to explain"></select></label> <span class="muted">or select a point on the chart</span></div>
+      <div class="acpr-detail" id="sbai-detail" aria-live="polite"></div>
+      <div id="sbai-tables"><h3>Annual figures</h3><p class="fine">SBA benchmark only &middot; the selected industry &middot; original gross amounts</p><div class="tscroll" id="t-sbai-year"></div></div>
+      <ul class="facts-list caveat" id="sbai-notes"></ul>
     </section>
 {% endif %}    <section class="card"><div class="sec-head"><h2>Prepayments, liquidations and loss severity by year</h2>
       <span class="muted" id="pp-sub"></span></div>
@@ -695,48 +711,51 @@
 
 {% if payload.annual_cpr %}  // Annual Implied CPR (client approvals 14-16 December 2026; webapp/implied_cpr.annual, rules C-11 to C-13): annual
   // paid-in-full rates of the analysis horizon's loans (C-12); every figure and sentence comes from the server
-  function annualCpr() {
-    const A_ = P.annual_cpr, sel = document.getElementById("acpr-sel"), det = document.getElementById("acpr-detail");
+  // One renderer for both Annual Implied CPR cards (the lender vs SBA card and the SBA-only industry card): pre = the id
+  // prefix; o.series = [label, key, color] per line; o.diff = show the difference tile; o.param = the link / form
+  // parameter that carries the card's N (rule C-13). Every figure, sentence and N's average comes from the server.
+  function keepParam(name, v) {                    // the link and every form of the page carry it (saving records it)
+    const u = new URL(window.location.href); u.searchParams.set(name, String(v)); history.replaceState(null, "", u);
+    document.querySelectorAll("form").forEach((f) => {
+      if (!f.querySelector('input[name="period"]')) return;
+      let h = f.querySelector(`input[name="${name}"]`);
+      if (!h) { h = document.createElement("input"); h.type = "hidden"; h.name = name; f.appendChild(h); }
+      h.value = String(v);
+    });
+  }
+  function cprCard(A_, pre, o) {
+    const $ = (id) => document.getElementById(pre + id), sel = $("-sel"), det = $("-detail");
+    const blocks = ["-cv", "-cum", "-detail", "-notes"];
     if (A_.unavailable) {                            // stated, never hidden: e.g. a saved analysis whose source cannot be verified
-      ["acpr-cv", "acpr-cum", "acpr-detail", "acpr-notes"].forEach((id) => { document.getElementById(id).hidden = true; });
-      document.querySelector("#acpr-card .acpr-pick").hidden = true;
-      const u = document.getElementById("acpr-unavail"); u.hidden = false; u.textContent = A_.unavailable;
+      blocks.forEach((id) => { $(id).hidden = true; }); $("-n").hidden = true;
+      document.querySelector(`#${pre}-card .acpr-pick`).hidden = true;
+      const u = $("-unavail"); u.hidden = false; u.textContent = A_.unavailable;
       return;
     }
-    const Y = A_.years, NI = A_.n_input;
-    document.getElementById("acpr-sub").textContent = `${Y[0].label}–${Y[Y.length - 1].label} · calendar year of payoff · loans in the analysis horizon · estimated CPR proxy (original loan amounts)`;
-    document.getElementById("acpr-lead").textContent = `Share of each year's estimated opening balance that was paid off during the year: ${C.bank_name}'s loans in the analysis horizon (the same loans as the paid-in-full rate chart below) and ` +
-      (A_.benchmark ? "the industry-matched SBA benchmark (SBA 7(a) loans in the bank's industries in the same horizon, the same loan segment and N/A option)." : "no SBA benchmark for this selection.");
+    blocks.forEach((id) => { $(id).hidden = false; }); $("-unavail").hidden = true;
+    document.querySelector(`#${pre}-card .acpr-pick`).hidden = false;
+    const Y = A_.years, NI = A_.n_input, S_ = o.series;
+    const diffTile = (d) => `<div><span class="muted">Difference</span><strong>${d === null ? "–" : (d > 0 ? "+" : d < 0 ? "−" : "") + Math.abs(d).toFixed(2) + " pp"}</strong></div>`;
+    const tiles = (x) => `<div class="acpr-tiles">` + S_.map(([lab, key, col]) => `<div><span class="muted">${esc(lab)}</span><strong style="color:${col}">${esc(x[key + "_text"])}</strong></div>`).join("") +
+      (o.diff ? diffTile(x.diff_pp) : "") + `</div>`;
     // Average Implied CPR (rule C-11) for the selected N (rule C-13): every N's average is in the payload, computed
     // server-side from the same annual rates, so changing N sends no request and recalculates nothing.
     const renderAvg = (CU) => {
       const yrsUsed = CU.available ? CU.n : 0;
-      const basis = CU.window_period ? `<p class="fine" id="acpr-n-basis">Averaging period: ${esc(CU.window_period)} &middot; N selected: ${CU.n_selected} &middot; years averaged: ${yrsUsed}` +
+      const basis = CU.window_period ? `<p class="fine" id="${pre}-n-basis">Averaging period: ${esc(CU.window_period)} &middot; N selected: ${CU.n_selected} &middot; years averaged: ${yrsUsed}` +
         ((CU.missing_years || []).length ? ` &middot; no annual rate (left out): ${CU.missing_years.join(", ")}` : "") + `</p>` : "";
-      document.getElementById("acpr-cum").innerHTML = (!CU.available ? `<strong>Average Implied CPR</strong><p class="muted">${esc(CU.reason)}</p>` + basis + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join("") :
+      $("-cum").innerHTML = (!CU.available ? `<strong>Average Implied CPR</strong><p class="muted">${esc(CU.reason)}</p>` + basis + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join("") :
       `<strong>Average Implied CPR, ${esc(CU.period)}</strong> <span class="muted">${esc(CU.formula)}, N = ${CU.n}</span>` + basis +
-      `<div class="acpr-tiles"><div><span class="muted">${esc(C.bank_name)}</span><strong style="color:${BLUE}">${esc(CU.bank_text)}</strong></div>` +
-      (A_.benchmark ? `<div><span class="muted">SBA benchmark</span><strong style="color:${ORANGE}">${esc(CU.sba_text)}</strong></div>` +
-        `<div><span class="muted">Difference</span><strong>${CU.diff_pp === null ? "–" : (CU.diff_pp > 0 ? "+" : CU.diff_pp < 0 ? "−" : "") + Math.abs(CU.diff_pp).toFixed(2) + " pp"}</strong></div>` : "") +
-      `</div><p>${esc(CU.text)}</p>` + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join(""));
+      tiles(CU) + `<p>${esc(CU.text)}</p>` + CU.notes.map((t) => `<p class="fine">${esc(t)}</p>`).join(""));
     };
     renderAvg(A_.average);
+    $("-n").hidden = !NI;
     if (NI) {
-      const box = document.getElementById("acpr-n"), inp = document.getElementById("acpr-n-in"), msg = document.getElementById("acpr-n-msg");
-      const top = A_.averages[String(NI.max)];
-      box.hidden = false; inp.min = NI.min; inp.max = NI.max; inp.value = NI.selected;
-      document.getElementById("acpr-n-max").textContent = `maximum ${NI.max}` + (top && top.window_period ? ` (${top.window_period}: the completed calendar years available in the selected period, from ${NI.floor})` : "") + `; default ${NI.default}`;
+      const inp = $("-n-in"), msg = $("-n-msg"), top = A_.averages[String(NI.max)];
+      inp.min = NI.min; inp.max = NI.max; inp.value = NI.selected;
+      $("-n-max").textContent = `maximum ${NI.max}` + (top && top.window_period ? ` (${top.window_period}: the completed calendar years available in the selected period, from ${NI.floor})` : "") + `; default ${NI.default}`;
       const say = (t) => { msg.hidden = !t; msg.textContent = t || ""; };
       say(NI.message);
-      const keep = (n) => {                       // the link and every form of the page carry N (saving records it)
-        const u = new URL(window.location.href); u.searchParams.set("cpr_n", String(n)); history.replaceState(null, "", u);
-        document.querySelectorAll("form").forEach((f) => {
-          if (!f.querySelector('input[name="period"]')) return;
-          let h = f.querySelector('input[name="cpr_n"]');
-          if (!h) { h = document.createElement("input"); h.type = "hidden"; h.name = "cpr_n"; f.appendChild(h); }
-          h.value = String(n);
-        });
-      };
       const apply = () => {
         const t = inp.value.trim();
         if (!/^[0-9]+$/.test(t) || +t < NI.min || +t > NI.max) {
@@ -744,10 +763,10 @@
             ` The average shown is still for N = ${NI.selected}.`);
           return;
         }
-        NI.selected = +t; say(""); renderAvg(A_.averages[String(NI.selected)]); keep(NI.selected);
+        NI.selected = +t; say(""); renderAvg(A_.averages[String(NI.selected)]); keepParam(o.param, NI.selected);
       };
-      inp.addEventListener("change", apply);
-      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } });
+      inp.onchange = apply;
+      inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } };
     }
     const part = (c) => Y[c.p1DataIndex] && Y[c.p1DataIndex].partial;
     const set = (label, key, color) => Object.assign(line(label, Y.map((r) => num(r[key])), color, false), {
@@ -757,24 +776,78 @@
       const r = Y[i];
       sel.value = String(r.year);
       det.innerHTML = `<strong>${esc(r.label)}</strong>${r.partial ? ' <span class="tag-s">partial year, not annualized</span>' : ""}` +
-        `<div class="acpr-tiles"><div><span class="muted">${esc(C.bank_name)}</span><strong style="color:${BLUE}">${esc(r.bank_text)}</strong></div>` +
-        (A_.benchmark ? `<div><span class="muted">SBA benchmark</span><strong style="color:${ORANGE}">${esc(r.sba_text)}</strong></div>` +
-          `<div><span class="muted">Difference</span><strong>${r.diff_pp === null ? "–" : (r.diff_pp > 0 ? "+" : r.diff_pp < 0 ? "−" : "") + Math.abs(r.diff_pp).toFixed(2) + " pp"}</strong></div>` : "") +
-        `</div>` + r.sentences.map((t) => `<p>${esc(t)}</p>`).join("");
+        tiles(r) + r.sentences.map((t) => `<p>${esc(t)}</p>`).join("");
     };
-    chart("c-acpr", "line", Y.map((r) => r.label), [set(C.bank_name, "bank", BLUE)].concat(A_.benchmark ? [set("SBA benchmark", "sba", ORANGE)] : []), {fmt: pct, options: {
+    chart("c-" + pre, "line", Y.map((r) => r.label), S_.map(([lab, key, col]) => set(lab, key, col)), {fmt: pct, options: {
       onClick: (e, els) => { if (els.length) show(els[0].index); },
       plugins: {legend: {display: true, position: "top", align: "start", labels: {boxWidth: 10, boxHeight: 10, color: INK}},
         tooltip: {callbacks: {
           title: (items) => Y[items[0].dataIndex].label + (Y[items[0].dataIndex].partial ? " · partial year, not annualized" : ""),
-          label: (ctx) => `${ctx.dataset.label}: ${ctx.datasetIndex === 0 ? Y[ctx.dataIndex].bank_text : Y[ctx.dataIndex].sba_text}`,
+          label: (ctx) => `${ctx.dataset.label}: ${Y[ctx.dataIndex][S_[ctx.datasetIndex][1] + "_text"]}`,
           afterBody: (items) => Y[items[0].dataIndex].tooltip}}},
       scales: {x: {grid: {display: false}, ticks: {color: MUTED, maxRotation: 0, autoSkip: false}},     // every year labelled
                y: {grid: {color: GRID}, border: {display: false}, ticks: {color: MUTED, callback: (v) => pct(v)}, beginAtZero: true}}}});
     sel.innerHTML = Y.slice().reverse().map((r) => `<option value="${r.year}">${esc(r.label)}</option>`).join("");
     sel.onchange = () => show(Y.findIndex((r) => String(r.year) === sel.value));
     show(Y.findIndex((r) => r.year === A_.default_year));
-    document.getElementById("acpr-notes").innerHTML = A_.notes.map((t) => `<li>${esc(t)}</li>`).join("");
+    $("-notes").innerHTML = A_.notes.map((t) => `<li>${esc(t)}</li>`).join("");
+  }
+  function annualCpr() {
+    const A_ = P.annual_cpr;
+    if (!A_.unavailable) {
+      const Y = A_.years;
+      document.getElementById("acpr-sub").textContent = `${Y[0].label}–${Y[Y.length - 1].label} · calendar year of payoff · loans in the analysis horizon · estimated CPR proxy (original loan amounts)`;
+      document.getElementById("acpr-lead").textContent = `Share of each year's estimated opening balance that was paid off during the year: ${C.bank_name}'s loans in the analysis horizon (the same loans as the paid-in-full rate chart below) and ` +
+        (A_.benchmark ? "the industry-matched SBA benchmark (SBA 7(a) loans in the bank's industries in the same horizon, the same loan segment and N/A option)." : "no SBA benchmark for this selection.");
+    }
+    cprCard(A_, "acpr", {param: "cpr_n", diff: !!A_.benchmark,
+      series: [[C.bank_name, "bank", BLUE]].concat(A_.benchmark ? [["SBA benchmark", "sba", ORANGE]] : [])});
+    sbaIndustry();
+  }
+  // SBA benchmark Annual Implied CPR by industry (client request 16 December 2026): loaded on request for the selected
+  // industry (the server reuses the page's SBA source; nothing is precomputed); its own N; the same card renderer and
+  // the Annual figures columns of the prepayment table, for the selected SBA population only.
+  const SBAI_HEAD = ["Year", "Est. opening balance", "Paid in full ($)", "#", "Paid-in-full rate", "Charged off ($ orig.)", "#", "Liquidation rate", "Charge-off ($)", "Loss severity"];
+  const sbaiCells = (r) => [esc(r.partial ? `${r.year} (${r.months} mo.)` : String(r.year)), money(r.opening), money(r.pif), int(r.pif_n), pct(r.pif_rate),
+    money(r.co), int(r.co_n), pct(r.liq_rate), money(r.co_amt), pct(r.severity)];
+  function sbaIndustry() {
+    const card = document.getElementById("sbai-card");
+    if (!card || card.dataset.loaded) return;
+    card.dataset.loaded = "1";
+    const pick = document.getElementById("sbai-ind"), st = document.getElementById("sbai-status"), qs = new URLSearchParams(window.location.search);
+    const render = (V) => {
+      const pop = document.getElementById("sbai-pop"), tabs = document.getElementById("sbai-tables");
+      if (V.unavailable) {
+        pop.textContent = ""; tabs.hidden = true;
+        cprCard({unavailable: V.unavailable}, "sbai", {});
+        return;
+      }
+      const dx = V.date_exceptions && V.date_exceptions.loans;
+      pop.textContent = `${V.industry_label}: ${int(V.loans)} eligible SBA 7(a) loans, ${money(V.orig)} original gross amount (the whole population under the selected criteria` +
+        (dx ? `; ${int(dx)} first disbursed after ${C.as_of} are counted here but fall in no year` : "") + ").";
+      cprCard(V.annual, "sbai", {param: "sba_n", diff: false, series: [["SBA benchmark: " + V.industry_label, "bank", ORANGE]]});
+      tabs.hidden = !V.rows.length;
+      document.getElementById("t-sbai-year").innerHTML = table(SBAI_HEAD, V.rows.slice().reverse().map((r) => ({cls: r.pif_dates_caveat ? "muted" : "", cells: sbaiCells(r)})));
+    };
+    const load = async (ind, n) => {
+      st.textContent = "Calculating…"; pick.disabled = true;
+      try {
+        const r = await fetch(card.dataset.src + new URLSearchParams(Object.assign({industry: ind}, n ? {sba_n: n} : {})).toString(), {headers: {Accept: "application/json"}});
+        const txt = await r.text();
+        let res = null; try { res = JSON.parse(txt); } catch (_) { /* not JSON: an error page */ }
+        if (!r.ok || !res) throw new Error((res && res.detail) || `the server answered ${r.status}`);
+        if (pick.options.length === 1) pick.insertAdjacentHTML("beforeend", res.industries.map((x) => `<option value="${esc(x)}">${esc(x === "N/A" ? "N/A (no NAICS code)" : x)}</option>`).join(""));
+        pick.value = ind;
+        render(res.view); st.textContent = "";
+        // the link and every form carry the industry and (once chosen) the section's N, so Save records them
+        if (ind || qs.has("sba_ind")) keepParam("sba_ind", ind);
+        const SN = res.view.annual && res.view.annual.n_input;
+        if (SN && (n || qs.has("sba_n"))) keepParam("sba_n", SN.selected);
+      } catch (e) { st.textContent = "Could not be calculated: " + e.message; }
+      finally { pick.disabled = false; }
+    };
+    pick.onchange = () => load(pick.value, new URLSearchParams(window.location.search).get("sba_n") || "");
+    load({% if saved %}qs.has("sba_ind") ? qs.get("sba_ind") : {{ (saved.sba_industry or "") | tojson }}{% else %}qs.get("sba_ind") || ""{% endif %}, qs.get("sba_n") || {% if saved and saved.sba_n %}"{{ saved.sba_n }}"{% else %}""{% endif %});
   }
 {% endif %}  // ------------------------------------------------------------ Prepayments & liquidations (webapp/prepayment.py)
   const PPD = P.prepayment || null;

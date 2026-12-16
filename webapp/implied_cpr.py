@@ -193,6 +193,40 @@ ANNUAL_DISCLOSURE = (
     "graph as observed but is not part of the average (it is never annualized). A custom range shows and averages only "
     "the whole calendar years inside it (and the partial year only when its whole observed period is inside): a year "
     "only partly inside the range is not shown, since its rate includes activity outside the selected dates.")
+SBA_TITLE = "SBA benchmark Annual Implied CPR by industry"
+SBA_ALL = "All Industries"
+SBA_DISCLOSURE = (
+    ANNUAL_DISCLOSURE[0],
+    "Population: the eligible SBA 7(a) loans in the selected industry (All Industries: the lender's industries combined, "
+    "one population, not an average of industry rates; the same loans as the SBA benchmark above) that meet the "
+    "page's criteria: loan origination period, loan segment and threshold, and N/A option. The calendar years are "
+    "this population's own; the lender's loans are not shown here.",
+    ANNUAL_DISCLOSURE[2],
+    "Average Implied CPR = 1 − [product of (1 − Annual Implied CPR)]^(1/N) over the N most recent completed calendar "
+    "years of the selected period that have a rate; a year without a rate is named and left out. The partial reporting "
+    "year is shown as observed but never averaged. N is chosen here independently of the lender comparison above.")
+
+
+def sba_view(sec, horizon=None, n=None, industry=None):
+    """The SBA-only industry section's display block (client request 16 December 2026) from prepayment.sba_population
+    (sec; None = no SBA benchmark for this selection): the same annual() and average() as the lender comparison, on
+    the SBA population's own rows, with its own N (rule C-13; every N's average is included, so N changes on the page
+    without a request). industry None = All Industries."""
+    name = industry if industry is not None else SBA_ALL
+    base = {"title": SBA_TITLE, "industry": industry, "industry_label": name}
+    if sec is None:
+        return dict(base, unavailable="The SBA benchmark for this selection is shown for Full history only, as the "
+                                      "prepayment benchmark above.")
+    if not sec.get("available"):
+        return dict(base, unavailable=sec["reason"])
+    pp = {"available": True, "as_of": sec["as_of"], "lender": {"rows": sec["rows"]}, "benchmark": None}
+    a = annual(pp, horizon, n=n, subj=subject("the selected SBA population", "the selected SBA population's",
+                                               SBA_DISCLOSURE))
+    return dict(base, loans=sec["loans"], orig=sec["orig"], date_exceptions=sec["date_exceptions"], rows=sec["rows"],
+                annual=a if a is not None else {"title": ANNUAL_TITLE, "unavailable": "No calendar year of this "
+                                                "population falls in the selected period."})
+
+
 MINUS = "\u2212"
 MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                "November", "December")
@@ -212,8 +246,18 @@ def _exact_pc(rate):
     return f"{rate * 100:.4f}%" if d == 100 and rate != 1 else _pc(d)
 
 
-def _side(key):
-    return "the bank" if key == "bank" else "the SBA benchmark"
+BANK = {"who": "the bank", "whose": "the bank's", "single": False, "notes": None}
+
+
+def subject(who, whose, notes):
+    """The wording of a single-series card (the SBA-only industry section, client request 16 December 2026): the series
+    is carried under the "bank" keys with no comparison side; who / whose name it in every sentence; notes replace the
+    lender-vs-SBA disclosure. The calculation is the same."""
+    return {"who": who, "whose": whose, "single": True, "notes": list(notes)}
+
+
+def _side(key, subj=None):
+    return (subj or BANK)["who"] if key == "bank" else "the SBA benchmark"
 
 
 OVER_100_NOTE = ("An annual rate can exceed 100% when loans disbursed and repaid within the same year count in that "
@@ -265,7 +309,7 @@ def display_range(horizon, first, last, partial, as_of=None):
         return a0, (last if whole_partial else a1), a0, a1
     return first, last, first, done
 
-def annual(pp, horizon=None, empty=False, n=None):
+def annual(pp, horizon=None, empty=False, n=None, subj=None):
     """The Annual Implied CPR display block of a prepayment section (the graph's fixed population), or None (no
     section, or none available). horizon: the analysis horizon, which selects the calendar years displayed only.
     n: the requested N of the Average Implied CPR (rule C-13; parse_n). The block carries the average for EVERY valid
@@ -296,6 +340,7 @@ def annual(pp, horizon=None, empty=False, n=None):
                 "CPR is shown: the rates are calendar-year rates, and a year only partly inside the range would "
                 "include activity outside the selected dates.")}
         return None
+    S = subj or BANK
     years = []
     for r in shown:
         y, part, mo = r["year"], bool(r.get("partial")), r.get("months")
@@ -306,9 +351,11 @@ def annual(pp, horizon=None, empty=False, n=None):
         diff = b - s if b is not None and s is not None else None
         sent, tip = [], []
         if b is None:
-            sent.append(f"In {span}, the bank had no estimated opening balance (no loans outstanding at the start of "
+            sent.append(f"In {span}, {S['who']} had no estimated opening balance (no loans outstanding at the start of "
                         "the year), so it has no rate: this is not a 0% rate." + (f" The industry-matched SBA benchmark's Annual Implied CPR was {_pc(s)}."
                                        if s is not None else ""))
+        elif s is None and S["single"]:
+            sent.append(f"In {span}, {S['whose']} Annual Implied CPR was {_pc(b)}.")
         elif s is None:
             sent.append(f"In {span}, the bank's Annual Implied CPR was {_pc(b)}. No SBA benchmark figure is available "
                         "for this selection.")
@@ -337,17 +384,17 @@ def annual(pp, horizon=None, empty=False, n=None):
                 ps = _shown(brow[prev].get("pif_rate")) if prev in brow else None
                 cb = b - pb if b is not None and pb is not None else None
                 cs = s - ps if s is not None and ps is not None else None
-                parts = ([_change("the bank's rate", b, pb, prev)] if cb is not None else []) + \
+                parts = ([_change(f"{S['whose']} rate", b, pb, prev)] if cb is not None else []) + \
                         ([_change("the SBA benchmark's", s, ps, prev)] if cs is not None else [])
                 if parts:
                     sent.append(f"Compared with {prev}, " + " and ".join(parts) + ".")
                 if b is not None and pb is None:
-                    sent.append(f"No comparison with {prev}: the bank has no figure for that year.")
+                    sent.append(f"No comparison with {prev}: {S['who']} has no figure for that year.")
                 fmt = lambda c: "–" if c is None else ("no change" if c == 0 else  # noqa: E731
                                                             f"{'+' if c > 0 else MINUS}{abs(c):.2f} pts")
                 tip.append(f"Change from {prev}: bank {fmt(cb)}" + (f", SBA {fmt(cs)}" if bench else ""))
             else:
-                sent.append(f"No comparison with {y - 1}: the bank has no figure for that year.")
+                sent.append(f"No comparison with {y - 1}: {S['who']} has no figure for that year.")
         if r.get("pif_dates_caveat"):
             sent.append("Payoff dates before 2006 are incomplete in the SBA data, so this year's rate is not reliable.")
         years.append({"year": y, "label": label, "partial": part, "months": mo, "bank": r.get("pif_rate"),
@@ -359,13 +406,13 @@ def annual(pp, horizon=None, empty=False, n=None):
                       "sba_change_pp": float(cs) if cs is not None else None,
                       "pif_dates_caveat": bool(r.get("pif_dates_caveat")), "tooltip": tip, "sentences": sent,
                       "in_average": not part and max(avg_first, FIRST_RELIABLE_YEAR) <= y <= avg_last})
-    notes = list(ANNUAL_DISCLOSURE)
+    notes = list(S["notes"] if S["notes"] is not None else ANNUAL_DISCLOSURE)
     pt = [x for x in years if x["partial"]]
     if pt:
         x = pt[-1]
         notes.append(f"{x['label']}: a partial reporting year ({x['months']} months, through {as_of:%B} {as_of.day}, "
                      f"{x['year']}), shown as observed and not annualized; it is not comparable with full years.")
-    if not bench:
+    if not bench and not S["single"]:
         notes.append("SBA benchmark: " + (pp.get("benchmark_note") or "not available for this selection."))
     if want_first < FIRST_RELIABLE_YEAR:
         notes.append(f"Years before {FIRST_RELIABLE_YEAR} are not shown, so the years shown and the Average Implied "
@@ -375,13 +422,13 @@ def annual(pp, horizon=None, empty=False, n=None):
     n_max = sum(1 for x in years if x["in_average"])          # dataset-derived maximum N (rule C-13)
     if n_max >= N_MIN:
         n_sel, n_msg = parse_n(n, n_max)
-        averages = {str(k): average(years, bool(bench), as_of, wanted if k == n_max else None, k)
+        averages = {str(k): average(years, bool(bench), as_of, wanted if k == n_max else None, k, subj)
                     for k in range(N_MIN, n_max + 1)}
         n_input = {"min": N_MIN, "max": n_max, "default": n_max, "selected": n_sel, "message": n_msg,
                    "floor": FIRST_RELIABLE_YEAR}
         avg = averages[str(n_sel)]
     else:   # fewer than N_MIN completed years: no N to choose (not decided by the client; the pre-C-13 average stands)
-        averages, n_input, avg = None, None, average(years, bool(bench), as_of, wanted)
+        averages, n_input, avg = None, None, average(years, bool(bench), as_of, wanted, subj=subj)
     return {"title": ANNUAL_TITLE, "years": years, "first": years[0]["year"], "last": years[-1]["year"],
             "n_years": len(years), "requested": [want_first, want_last], "horizon_kind": (horizon or {}).get("kind"),
             "default_year": full[-1] if full else years[-1]["year"],
@@ -391,7 +438,7 @@ def annual(pp, horizon=None, empty=False, n=None):
                       "the analysis horizon under its criteria, and its industry-matched SBA benchmark"}
 
 
-def average(years, bench, as_of, wanted=None, n=None):
+def average(years, bench, as_of, wanted=None, n=None, subj=None):
     """Average Implied CPR (rule C-11, client requirement 15 December 2026) = 1 - [product(1 - annual rate)]^(1/N): the
     geometric average annual rate over the completed calendar years first..last shown (in_average) that have a rate for
     the bank and, when there is a benchmark, for the SBA too, so both figures cover the same N years. Full precision;
@@ -401,6 +448,7 @@ def average(years, bench, as_of, wanted=None, n=None):
     n (rule C-13): only the n most recent of those completed years (the selected averaging period); a year in it
     without a rate is left out and named as before, so the years averaged can be fewer than n (both are stated). Every
     safeguard (no rate, partial year, a rate above 100%, exactly 100%) applies to the selected years. None = all."""
+    S = subj or BANK
     pool = [x for x in years if x["in_average"]]
     if n is not None:
         pool = pool[-n:]
@@ -416,14 +464,14 @@ def average(years, bench, as_of, wanted=None, n=None):
     if not use:
         reason = ("The selected range does not contain a whole completed calendar year (1 January to 31 December) "
                   "from 2006 onward, so no average is available." if not pool else "No completed year shown has a rate for " +
-                  ("both the bank and the SBA benchmark." if bench else "the bank."))
+                  ("both the bank and the SBA benchmark." if bench else f"{S['who']}."))
         return {"available": False, "reason": reason, "notes": [part_note] if part_note else [], **win}
     keys = ("bank", "sba") if bench else ("bank",)
     # Hotfix 15 December 2026: a rate above 100% makes (1 - rate) negative, so the geometric average is undefined (a
     # negative product has no real N-th root). The rates are kept and shown; only the average is not given.
     over = [(x, k) for x in use for k in keys if x[k] > 1]
     if over:
-        named = "; ".join(f"{x['label']}: {_side(k)} {_exact_pc(x[k])}" for x, k in over)
+        named = "; ".join(f"{x['label']}: {_side(k, S)} {_exact_pc(x[k])}" for x, k in over)
         return {"available": False, "over_100": [{"year": x["year"], "side": k, "rate": x[k]} for x, k in over],
                 "reason": "Average not available: the Average Implied CPR is undefined when an annual rate in the "
                           f"period exceeds 100% ({named}). The annual rates are shown as calculated.",
@@ -436,14 +484,14 @@ def average(years, bench, as_of, wanted=None, n=None):
     diff = bs - ss if ss is not None else None
     period = use[0]["label"] if n == 1 else f"{use[0]['label']} to {use[-1]['label']}"
     yrs = f"{n} completed year{'s' if n != 1 else ''}"
-    text = (f"Average Implied CPR, {period} ({yrs}): {_pc(bs)} a year for the bank" +
+    text = (f"Average Implied CPR, {period} ({yrs}): {_pc(bs)} a year for {S['who']}" +
             (f", compared with {_pc(ss)} for the industry-matched SBA benchmark ("
              + ("the same)." if diff == 0 else f"{_pts(diff)} {'higher' if diff > 0 else 'lower'}).")
              if ss is not None else "."))
     notes = [part_note] if part_note else []
     full = [(x, k) for x in use for k in keys if x[k] == 1]
     if full:
-        notes.append("An annual rate of exactly 100% (" + "; ".join(f"{x['label']}: {_side(k)}" for x, k in full) +
+        notes.append("An annual rate of exactly 100% (" + "; ".join(f"{x['label']}: {_side(k, S)}" for x, k in full) +
                      ") means the year's whole estimated opening balance was paid off; it is included, and it makes "
                      "that side's average 100.00%.")
     if missing:

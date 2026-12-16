@@ -95,7 +95,7 @@ NOT_SAVED = ("loan_age",)
 REFUSED = ("provisional_naics", "provisional_cre")
 
 
-def save(owner, payload, job_id, view, selection=None, cpr_n=None):
+def save(owner, payload, job_id, view, selection=None, cpr_n=None, sba=None):
     """cpr_n: the N of the Average Implied CPR chosen when saving (rule C-13), a display choice kept beside "view",
     outside the frozen figures and the basis; reopening recalculates the average from the frozen annual rates."""
     bad = [k for k in REFUSED if k in payload]
@@ -109,6 +109,10 @@ def save(owner, payload, job_id, view, selection=None, cpr_n=None):
          "basis": basis(payload, selection), "payload": payload}
     if cpr_n is not None:
         a["cpr_n"] = int(cpr_n)
+    if sba:                                  # SBA industry section: industry ("" = All Industries) and its own N
+        a["sba_industry"] = str(sba.get("industry") or "")
+        if sba.get("n") is not None:
+            a["sba_n"] = int(sba["n"])
     d = DIR / a["id"]
     d.mkdir(parents=True, exist_ok=False)
     tmp = d / "analysis.json.tmp"
