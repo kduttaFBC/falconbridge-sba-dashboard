@@ -39,7 +39,55 @@ change already touches.
 | **Governed methodology parameters** | Approved rules, each defined once in code with its decision reference | Client or owner decision, recorded in `MASTER_EXECUTION_PLAN.md` | Reliability floor for paid-in-full dates (`prepayment.PIF_DATES_RELIABLE_FROM`, 2006); minimum N of 2 (`implied_cpr.N_MIN`); preset horizon lengths (`implied_cpr.HORIZON_YEARS`); FY2000 benchmark floor; F-006 date-order exclusion; geometric average formula (C-11) |
 | **Dataset-derived values** | Calculated from the selected release at run time; never typed in | Nobody: they follow the data | AsOfDate; whether the last year is partial; the last completed calendar year; the years with a rate; the maximum N; eligible loan counts |
 
-## 3. Register of hardcoded values and duplicated logic (found during development; fix separately)
+## 3. Risk-based testing and test impact analysis (owner, 16 December 2026)
+
+Do not run the entire regression suite automatically for every change. Choose tests by risk, and record why.
+
+1. **Identify the impact.** List the modified files and functions, and the modules that import them, directly or
+   through other modules (`git diff --name-only <base>`, then the import graph).
+2. **Map the impact to tests.** Use the tests that import or exercise the affected modules, plus the tests named in
+   §3.1 for the affected area.
+3. **During development,** run the targeted tests for the change.
+4. **When a shared component changes,** run the broader integration tests for it: the page routes (`tests/test_webapp.py`,
+   `test_saved_*`), Compare Lenders, and the audit-download and workbook tests that use it.
+5. **Run the full regression suite, ON and OFF configurations, when any tier-1 area changes:**
+   - a financial methodology or a shared calculation engine (prepayment, benchmark, population, static pool,
+     implied CPR, eligibility, data quality, horizon/criteria, the generator);
+   - data integrity (exclusion rules, source reading, F-006, caches and cache versions);
+   - persistence (saved analyses, the job and workbook pipeline, audit downloads);
+   - critical infrastructure (app start-up, authentication, the memory guard, locking, settings and switches).
+6. **Do not rerun the full suite for isolated changes:** cosmetic changes (CSS, wording with no logic change) or
+   documentation. Run the tests that check that text, or none, and say so.
+7. **Reuse evidence.** If neither the tested code nor its dependencies changed since a passing run (the same git
+   blobs for those files), cite that run instead of repeating it. State the commit and the files compared.
+8. **Record the rationale** in the readiness report: what changed, which tier it is, which tests ran, which were
+   excluded and why, and which evidence was reused.
+
+### 3.1 Starting map of areas to tests (extend it as it is used)
+
+| Area (modules) | Tier | Targeted tests |
+|---|---|---|
+| Implied CPR, Annual Implied CPR (`implied_cpr.py`) | 1 | test_annual_cpr, test_average_n_input, test_implied_cpr |
+| Prepayment engine (`prepayment.py`, `sba_sources.py`) | 1 | test_prepayment*, test_annual_cpr, test_date_order_exclusion |
+| Population, criteria, horizon (`population.py`, `horizon.py`, `analysis.py`) | 1 | test_saved_horizon, test_saved_criteria_basis, test_consolidated*, test_lock_order |
+| Static pool and loan age (`static_pool.py`, `loan_age*.py`, `benchmark_*`) | 1 | test_webapp (static pool), test_loan_age*, test_benchmark_analysis |
+| Saved analyses (`saved.py`) | 1 | test_saved_*, test_methodology_release |
+| Dashboard template and page script (`dashboard.html`) | 2 | test_webapp page tests, test_loan_age_dashboard, plus the tests of the cards touched |
+| CSS and static assets; documentation | 3 | none, or a text check; give the reason |
+
+### 3.2 Automating it (incremental; nothing built yet)
+
+1. A script (`tests/select_tests.py`) that takes `git diff` against the base, follows the import graph with `ast`, and
+   prints the selected test files, the tier and the reason, using §3.1 as overrides.
+2. A record of evidence: for each suite run, the commit, configuration, result and the blob hashes of the files it
+   covered, so step 7 can be checked mechanically.
+3. Later, function-level mapping from coverage contexts (`pytest --cov --cov-context=test`, refreshed periodically).
+4. **CI.** About 38 of the 44 test files need the FOIA release data or the confidential template, which must never be
+   in Git or on GitHub-hosted runners. GitHub Actions can run the data-independent tests on every push. Running the
+   full suites in CI needs a self-hosted runner with the protected data, which is an owner decision on security and
+   cost.
+
+## 4. Register of hardcoded values and duplicated logic (found during development; fix separately)
 
 | # | Found | Where | Issue | Status |
 |---|---|---|---|---|

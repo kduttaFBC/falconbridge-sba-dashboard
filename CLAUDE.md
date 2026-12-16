@@ -36,7 +36,16 @@ development and validation session.
 - Work in a git worktree on its own branch. Never run ad-hoc scripts in a worktree while its test suite runs: the
   isolation tripwire watches `app_data/`.
 
-## Tests
+## Tests (risk-based; ENGINEERING_PRINCIPLES.md §3)
+
+- Do not run the full suite for every change. Identify the changed files and their dependents, run the targeted
+  tests, and broaden to integration tests when shared components change.
+- Run the full ON and OFF suites only for tier-1 changes: methodology or calculation engines, data integrity,
+  persistence, or critical infrastructure.
+- Skip full runs for cosmetic or documentation changes. Reuse passing evidence when the tested code and its
+  dependencies are unchanged.
+- Record what ran, what was excluded and why.
+
 
 ```
 TMPDIR=<own dir> FBX_APP_DATA=$(mktemp -d) caffeinate -is <venv>/bin/python -m pytest -q -p no:cacheprovider tests
