@@ -22,7 +22,7 @@ development and validation session.
 - Classify each parameter as user-configurable, governed methodology or dataset-derived (ENGINEERING_PRINCIPLES.md
   §2).
 - Saved results record the dataset version, the criteria and the methodology version.
-- Do not refactor broadly. Record each hardcoded value or duplicated rule you find in ENGINEERING_PRINCIPLES.md §3,
+- Do not refactor broadly. Record each hardcoded value or duplicated rule you find in ENGINEERING_PRINCIPLES.md §4,
   and fix it separately unless the current change already touches that code.
 
 ## Operating rules

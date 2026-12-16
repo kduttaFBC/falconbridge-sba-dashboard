@@ -28,7 +28,7 @@ They sit alongside the governing rules in `MASTER_EXECUTION_PLAN.md` §1 and do 
     methodology that produced it.
 
 Do not start a broad refactoring to meet these principles. When normal development finds a hardcoded value or a
-duplicated rule, record it in §3 and fix it as separately prioritised work. The exception is code that the current
+duplicated rule, record it in §4 and fix it as separately prioritised work. The exception is code that the current
 change already touches.
 
 ## 2. Types of parameter
