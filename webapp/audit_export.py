@@ -391,8 +391,10 @@ def write_filters(wb, ctx, extra=()):
     sm = ", ".join(f"{k} -> {v}" for k, v in sorted(ctx.sm.items()))
     rows = [("Lender identity", "BankName and BankState as published, restricted to the resolved FDIC certificate and "
                                 "LocationIDs", "bank / state / cert / loc"),
-            ("Eligible", "Excluded when LoanStatus is blank, LoanStatus = CANCLD, or FirstDisbursementDate is blank "
-                         "(source_data.exclusion_reason, unchanged)", COL["elig"]),
+            ("Eligible", "Excluded when LoanStatus is blank, LoanStatus = CANCLD, FirstDisbursementDate is blank, or "
+                         "PaidInFullDate / ChargeOffDate is earlier than FirstDisbursementDate (source_data."
+                         "exclusion_reason; the last rule: client decision 15 December 2026, also applied to the SBA "
+                         "benchmark)", COL["elig"]),
             ("Reconciliation category", "Records without FirstDisbursementDate split into: LoanStatus COMMIT; "
                                         "ChargeOffDate present; PaidInFullDate present; other", COL["detail"]),
             ("Status group", "FalconBridge Lookup!J:K: " + sm, COL["group"]),

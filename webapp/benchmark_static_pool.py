@@ -44,7 +44,7 @@ from . import generator_bridge as GB
 from . import static_pool as SP
 
 C, S = GB.GC, GB.S
-GRID_VERSION = 1
+GRID_VERSION = 2           # 2: F-006 date-order exclusion
 MAGIC = b"FBXSPG1\n"
 YEARS = list(range(SP.FIRST, SP.LAST + 1))
 NY = len(YEARS)                 # calendar-year columns
@@ -214,7 +214,7 @@ def stream(folder, consumers, progress=print):
         with f:
             for row in rd:
                 records += 1
-                reason = S.exclusion_reason(row[i_st], row[i_fd])
+                reason = S.exclusion_reason(row[i_st], row[i_fd], row[i_p], row[i_c])
                 if reason:
                     excluded[reason] = excluded.get(reason, 0) + 1
                     continue

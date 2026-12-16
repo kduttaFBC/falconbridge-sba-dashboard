@@ -364,6 +364,7 @@ def generate(selection, folder, as_of_expected=None, output_dir=None, overwrite=
         ("Excluded: blank LoanStatus", excluded.get("blank LoanStatus", 0)),
         ("Excluded: LoanStatus = CANCLD", excluded.get("LoanStatus = CANCLD", 0)),
         ("Excluded: blank FirstDisbursementDate", excluded.get("blank FirstDisbursementDate", 0)),
+        ("Excluded: " + S.DATE_ORDER_REASON, excluded.get(S.DATE_ORDER_REASON, 0)),
         ("Eligible loans written to FOIA tab", len(rows)),
         ("Eligible GrossApproval (sum, ORIGINAL approval amounts)", lists["eligible_balance"]),
         ("Named sectors (NaicsDescription)", len(lists["sectors"])),

@@ -62,8 +62,30 @@ def norm_id(text):
 EXCLUSION_FIELD = "_exclusion_reason"     # key added to the lender's excluded records (never a FOIA column)
 
 
-def exclusion_reason(status, disbursement):
-    """Client-confirmed population rule. Returns None when the loan is eligible."""
+DATE_ORDER_REASON = "paid in full or charged off before FirstDisbursementDate"
+
+
+def event_before_disbursement(disbursement, paid_in_full="", charge_off=""):
+    """Client decision 15 December 2026 (F-006): a loan whose PaidInFullDate or ChargeOffDate is earlier than its
+    FirstDisbursementDate (date level) is excluded from every analysis, lender and SBA benchmark alike. An unreadable
+    date never triggers it."""
+    try:
+        fd = parse_date(disbursement)
+    except (ValueError, TypeError, IndexError):
+        return False
+    for t in (paid_in_full, charge_off):
+        if t and t.strip():
+            try:
+                if parse_date(t) < fd:
+                    return True
+            except (ValueError, TypeError, IndexError):
+                pass
+    return False
+
+
+def exclusion_reason(status, disbursement, paid_in_full="", charge_off=""):
+    """Client-confirmed population rule. Returns None when the loan is eligible. paid_in_full / charge_off: the
+    PaidInFullDate and ChargeOffDate (F-006); every population passes them."""
     s = status.strip()
     if s == "":
         return "blank LoanStatus"
@@ -71,6 +93,8 @@ def exclusion_reason(status, disbursement):
         return "LoanStatus = CANCLD"
     if disbursement.strip() == "":
         return "blank FirstDisbursementDate"
+    if event_before_disbursement(disbursement, paid_in_full, charge_off):
+        return DATE_ORDER_REASON
     return None
 
 
@@ -99,7 +123,7 @@ def lender_directory(folder, progress=print):
     cache = C.CACHE_DIR / f"lender_directory_{Path(folder).name}.json"
     if cache.exists():
         data = json.loads(cache.read_text())
-        if data.get("signature") == sig and data.get("version") == 2:
+        if data.get("signature") == sig and data.get("version") == 3:
             return _directory_from_rows(data["rows"]), data["as_of_values"]
     progress("Building lender directory from the historical files (first run per release, ~1 minute)...")
     d = defaultdict(lambda: {"records": 0, "eligible": 0, "city": defaultdict(int), "street": defaultdict(int)})
@@ -108,6 +132,7 @@ def lender_directory(folder, progress=print):
         f, rd, h = _reader(path)
         i_n, i_s, i_l = h.index(C.F_BANK_NAME), h.index(C.F_BANK_STATE), h.index(C.F_LOCATION_ID)
         i_st, i_d = h.index(C.F_LOAN_STATUS), h.index(C.F_FIRST_DISBURSEMENT)
+        i_p, i_co = h.index("PaidInFullDate"), h.index("ChargeOffDate")
         i_c, i_city, i_str, i_a = h.index(C.F_FDIC_CERT), h.index(C.F_BANK_CITY), h.index(C.F_BANK_STREET), h.index(C.F_AS_OF)
         with f:
             for row in rd:
@@ -116,7 +141,7 @@ def lender_directory(folder, progress=print):
                 e["records"] += 1
                 e["city"][row[i_city]] += 1
                 e["street"][row[i_str]] += 1
-                if exclusion_reason(row[i_st], row[i_d]) is None:
+                if exclusion_reason(row[i_st], row[i_d], row[i_p], row[i_co]) is None:
                     e["eligible"] += 1
     grouped = defaultdict(list)
     for (name, state, cert, loc), v in d.items():
@@ -125,7 +150,7 @@ def lender_directory(folder, progress=print):
     rows = [[k[0], k[1], sorted(v)] for k, v in grouped.items()]
     as_of_values = sorted(as_of)
     C.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"version": 2, "signature": sig, "rows": rows, "as_of_values": as_of_values}))
+    cache.write_text(json.dumps({"version": 3, "signature": sig, "rows": rows, "as_of_values": as_of_values}))
     return _directory_from_rows(rows), as_of_values
 
 
@@ -238,6 +263,7 @@ def extract_bank(bank_name, bank_state, folder, cert=None, location_ids=None, *,
         f, rd, h = _reader(path)
         i_n, i_s, i_l = h.index(C.F_BANK_NAME), h.index(C.F_BANK_STATE), h.index(C.F_LOCATION_ID)
         i_st, i_d = h.index(C.F_LOAN_STATUS), h.index(C.F_FIRST_DISBURSEMENT)
+        i_p, i_co = h.index("PaidInFullDate"), h.index("ChargeOffDate")
         i_c = h.index(C.F_FDIC_CERT)
         with f:
             for row in rd:
@@ -249,7 +275,7 @@ def extract_bank(bank_name, bank_state, folder, cert=None, location_ids=None, *,
                     continue
                 total += 1
                 location_ids_seen.add(row[i_l])
-                reason = exclusion_reason(row[i_st], row[i_d])
+                reason = exclusion_reason(row[i_st], row[i_d], row[i_p], row[i_co])
                 if reason:
                     excluded[reason] += 1
                     if with_excluded:

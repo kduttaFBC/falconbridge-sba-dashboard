@@ -25,7 +25,7 @@ from pathlib import Path
 from openpyxl.styles import Font
 
 import config as C
-from source_data import _files_signature, _reader, parse_date, source_files
+from source_data import DATE_ORDER_REASON, _files_signature, _reader, event_before_disbursement, parse_date, source_files
 
 GROUPS = [("", None), ("_Standard", (0, "Standard")), ("_Small", (0, "Small")),
           ("_Non-CRE", (1, "Non-CRE")), ("_CRE", (1, "CRE"))]
@@ -37,7 +37,7 @@ COLS = [("H", "Loan Count (orig.)"), ("I", "Est Outstanding: loan count (no Paid
         ("W", "Total GrossApp of PIF Loans"), ("Z", "PURCH(NOT C/O): GrossApp of outstanding loans"),
         ("AA", "LIQUID: GrossApp of outstanding loans")]
 METRICS = [c for c, _ in COLS]
-CACHE_VERSION = 2          # 2: Date exceptions key for loans disbursed after the AsOfDate (F4)
+CACHE_VERSION = 3          # 2: Date exceptions key for loans disbursed after the AsOfDate (F4); 3: F-006
 DX = "Date exceptions"
 
 
@@ -97,7 +97,7 @@ _POPULATIONS = {}
 # same release folder, the same source files (name, size, mtime), POP_CACHE_VERSION, byte order and item sizes;
 # otherwise ignored and rebuilt. Written to a unique temporary file and renamed atomically, so a reader sees a
 # complete old or complete new file, never a partial one; concurrent writers produce identical content.
-POP_CACHE_VERSION = 1
+POP_CACHE_VERSION = 2      # 2: F-006 date-order exclusion
 POP_CACHE_KEEP = 4                    # newest release population files kept (about 40 MB each); older ones removed
 POP_ARRAYS = ("ind", "year", "gross", "co", "flags", "appr")
 
@@ -213,6 +213,10 @@ def population(folder, progress=print):
                 if fd is None:
                     counts["excluded: no FirstDisbursementDate"] += 1
                     continue
+                if event_before_disbursement(r[ix["FirstDisbursementDate"]], r[ix["PaidInFullDate"]],
+                                             r[ix["ChargeOffDate"]]):     # F-006 (client decision 15 December 2026)
+                    counts["excluded: " + DATE_ORDER_REASON] += 1
+                    continue
                 g = round(_num(r[ix["GrossApproval"]]) or 0)
                 co_amt = round(_num(r[ix["GrossChargeOffAmount"]]) or 0)
                 term = _num(r[ix["TermInMonths"]]) or 0
@@ -318,7 +322,7 @@ def aggregate(folder, progress=print, threshold=None, window=None):
 # split is requested (pending-methodology flag on): one byte per benchmark loan, in population order -
 # 0 = term <= 120 (or 0 / blank), 1 = 120 < term <= 180, 2 = term > 180. Alignment with the population is proven
 # on every build and load: same length, and band >= 1 exactly where the cached 120-month bit is set.
-TERMBAND_VERSION = 1
+TERMBAND_VERSION = 2       # 2: F-006 date-order exclusion
 TERMBAND_KEEP = 4
 _TERMBANDS = {}
 
@@ -358,7 +362,8 @@ def term_bands(folder, progress=print):
         band = array("b")
         for path_ in source_files(folder):
             f, rd, h = _reader(path_)
-            ix = {k: h.index(k) for k in ("ApprovalFiscalYear", "LoanStatus", "FirstDisbursementDate", "TermInMonths")}
+            ix = {k: h.index(k) for k in ("ApprovalFiscalYear", "LoanStatus", "FirstDisbursementDate", "TermInMonths",
+                                          "PaidInFullDate", "ChargeOffDate")}
             with f:
                 for r in rd:                          # the population's inclusion rules, in the same order
                     fy = _num(r[ix["ApprovalFiscalYear"]])
@@ -366,6 +371,9 @@ def term_bands(folder, progress=print):
                         continue
                     fd = parse_date(r[ix["FirstDisbursementDate"]]) if r[ix["FirstDisbursementDate"]].strip() else None
                     if r[ix["LoanStatus"]].strip() == C.CANCELLED_STATUS or fd is None:
+                        continue
+                    if event_before_disbursement(r[ix["FirstDisbursementDate"]], r[ix["PaidInFullDate"]],
+                                                 r[ix["ChargeOffDate"]]):
                         continue
                     band.append(_band(_num(r[ix["TermInMonths"]]) or 0))
         _check_bands(band, pop)

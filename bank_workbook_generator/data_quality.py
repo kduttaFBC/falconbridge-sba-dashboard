@@ -22,8 +22,9 @@ from pathlib import Path
 import config as C
 from source_data import _files_signature, _reader, exclusion_reason, norm_id, parse_date, sha256, source_files
 
-DQ_VERSION = "dq-1.1 (categories A-G; 1.1: loan-age status of active loans: valid, after the reporting date, missing, invalid)"
-CACHE_VERSION = 4          # 3: earliest ApprovalDate (Step 4); 4: undisbursed approvals (Step 5 disclosure)
+DQ_VERSION = ("dq-1.2 (categories A-G; 1.1: loan-age status of active loans: valid, after the reporting date, missing, "
+              "invalid; 1.2: D and E excluded from every analysis, F-006)")
+CACHE_VERSION = 5          # 3: earliest ApprovalDate (Step 4); 4: undisbursed approvals (Step 5 disclosure); 5: F-006
 # code, short title, rule, reporting impact today, treatment (approved D2: classify and disclose; never correct)
 CATEGORIES = [
     ("A", "Disbursed after the reporting date", "FirstDisbursementDate later than the release AsOfDate",
@@ -36,9 +37,11 @@ CATEGORIES = [
      "Not placed in a charge-off year: shown in the Date exceptions row / column of event views and grids; default "
      "rates are status-based and unaffected", "Kept in status-based rates; disclosed"),
     ("D", "Charged off before disbursement", "ChargeOffDate earlier than FirstDisbursementDate",
-     "Charge-off year precedes the vintage year in static-pool timing", "Kept; disclosed"),
+     "Excluded from every analysis, lender and SBA benchmark alike (client decision 15 December 2026, F-006)",
+     "Excluded from every analysis; counted and disclosed here"),
     ("E", "Paid in full before disbursement", "PaidInFullDate earlier than FirstDisbursementDate",
-     "Prepayment timing (static pool) precedes the vintage year", "Kept; disclosed"),
+     "Excluded from every analysis, lender and SBA benchmark alike (client decision 15 December 2026, F-006)",
+     "Excluded from every analysis; counted and disclosed here"),
     ("F", "Charged-off status without ChargeOffDate", "Status group CHGOFF (template Lookup) and no ChargeOffDate",
      "Bank (status-based) counts the loan as defaulted; the SBA benchmark (date-based) counts it as outstanding; "
      "undated in charge-off event views", "Both FalconBridge definitions unchanged; disclosed"),
@@ -191,6 +194,8 @@ def release_exceptions(folder, as_of, status_map, progress=print):
         with f:
             for line, vals in enumerate(rd, start=2):
                 r = dict(zip(h, vals))
+                # status / disbursement rule only (no dates): the loans excluded by F-006 (categories D and E) stay in
+                # this classification, so that they are counted and disclosed
                 why = exclusion_reason(r[C.F_LOAN_STATUS], r[C.F_FIRST_DISBURSEMENT])
                 if why == "blank FirstDisbursementDate":
                     undisbursed.append({"bank_name": r[C.F_BANK_NAME], "bank_state": r[C.F_BANK_STATE],
@@ -292,7 +297,10 @@ def compare_releases(prev_folder, prev_rel, cur_folder, cur_rel, progress=print)
 
 
 def effect(categories):
-    """How the loan is treated in this analysis (F1, F2, F4)."""
+    """How the loan is treated in this analysis (F1, F2, F4; F-006)."""
+    if {"D", "E"} & set(categories):
+        return ("Excluded from every analysis, lender and SBA benchmark alike: paid in full or charged off before its "
+                "first disbursement (client decision 15 December 2026).")
     parts = ["Kept in loan counts, original amounts and status-based rates, with its published dates"]
     if "A" in categories:
         parts.append("placed in the Date exceptions row, not a vintage or period; if active, excluded from the average "
@@ -303,7 +311,7 @@ def effect(categories):
         parts.append("defaulted for the bank (status), outstanding for the SBA benchmark (dates)")
     if "G" in categories:
         parts.append("outstanding for the bank (status), not outstanding for the SBA benchmark (dates)")
-    if {"B", "D", "E"} & set(categories):
+    if "B" in categories:
         parts.append("event dates out of order are shown as published")
     return "; ".join(parts) + "."
 

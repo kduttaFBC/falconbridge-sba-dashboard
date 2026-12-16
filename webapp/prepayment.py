@@ -45,7 +45,7 @@ from . import generator_bridge as GB
 
 C, S = GB.GC, GB.S
 ENGINE_VERSION = "prepay-1.0"
-GRID_CACHE_VERSION = 1
+GRID_CACHE_VERSION = 2     # 2: F-006 date-order exclusion
 # The public FOIA data has no PaidInFullDate before 2005, and 2005 holds the earlier payoffs (static_pool.PIF_DATES_FROM).
 # Years up to and including 2005 carry a caveat flag (open decision U-6); their figures are not altered.
 PIF_DATES_RELIABLE_FROM = 2006
@@ -235,7 +235,7 @@ def build_release_grid(folder, progress=print):
         with f:
             for row in rd:
                 records += 1
-                reason = S.exclusion_reason(row[i_st], row[i_fd])
+                reason = S.exclusion_reason(row[i_st], row[i_fd], row[i_p], row[i_c])
                 if reason:
                     excluded[reason] = excluded.get(reason, 0) + 1
                     continue

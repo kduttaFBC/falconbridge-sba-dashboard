@@ -6,7 +6,8 @@ population (horizon) -> the FY2000-onward comparison population -> the SBA bench
 provenance of every LoanStatus and the information items the client asked about (NAICS "N/A" loans, disbursements
 after the reporting date, the original FalconBridge template's headline population).
 
-The eligibility rule itself is source_data.exclusion_reason - unchanged. Every count here is reproduced by formulas in
+The eligibility rule itself is source_data.exclusion_reason (F-006, 15 December 2026: a payoff or charge-off dated
+before the first disbursement also excludes the loan, lender and SBA benchmark alike). Every count here is reproduced by formulas in
 the eligibility audit download (webapp/audit_export.py)."""
 from . import generator_bridge as GB
 
@@ -15,7 +16,9 @@ VERSION = "eligibility-1.0"
 
 REASON_LABELS = {"blank LoanStatus": "LoanStatus blank",
                  "LoanStatus = CANCLD": "Cancelled (LoanStatus CANCLD)",
-                 "blank FirstDisbursementDate": "No FirstDisbursementDate"}
+                 "blank FirstDisbursementDate": "No FirstDisbursementDate",
+                 S.DATE_ORDER_REASON: "Paid in full or charged off before FirstDisbursementDate (client decision "
+                                      "15 December 2026; excluded from the SBA benchmark too)"}
 COMMIT = "Undisbursed commitment (LoanStatus COMMIT, no FirstDisbursementDate)"
 MISSING_CO = "Missing FirstDisbursementDate: charged-off record (ChargeOffDate present)"
 MISSING_PIF = "Missing FirstDisbursementDate: paid-in-full record (PaidInFullDate present)"
@@ -130,7 +133,8 @@ def reconcile(ext, rows, as_of, status_map, horizon, fy2000_total, bench_total, 
         elif s in status_map:
             e["group"], e["source"] = status_map[s], RULE_SOURCE["lookup"]
             if e["records"] > e["eligible"]:
-                e["source"] += "; records without FirstDisbursementDate excluded (application rule)"
+                e["source"] += ("; records without FirstDisbursementDate, or paid in full / charged off before it, "
+                                "excluded (application rule)")
         else:
             e["group"], e["source"] = "not in Lookup", "Not in FalconBridge's Lookup table"
     excluded_total = sum(x["loans"] for x in reasons)

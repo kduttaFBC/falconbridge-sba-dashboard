@@ -47,7 +47,7 @@ DAYS_PER_YEAR = 365.25
 NONE = 127                       # kp / kc without the event
 ARRAYS = (("ind", "h"), ("appr", "i"), ("fd", "i"), ("kmax", "b"), ("kp", "b"), ("kc", "b"), ("gross", "q"),
           ("coamt", "q"), ("term", "h"), ("pif", "i"), ("co", "i"), ("st", "b"), ("afy", "h"))
-CACHE_VERSION = 3
+CACHE_VERSION = 4          # 4: F-006 date-order exclusion
 STATUS_CODES = {"P I F": 1, "CHGOFF": 2, "PURCH(NOT C/O)": 3, "LIQUID": 4, "COMMIT": 5, "EXEMPT": 6}
 STATUS_NAMES = {v: k for k, v in STATUS_CODES.items()}
 CACHE_KEEP = 3
@@ -328,7 +328,8 @@ def build_release_table(folder, progress=print):
                                       "GrossChargeOffAmount", "TermInMonths", "ApprovalFiscalYear")}
         with f:
             for row in rd:
-                if S.exclusion_reason(row[ix["LoanStatus"]], row[ix[C.F_FIRST_DISBURSEMENT]]):
+                if S.exclusion_reason(row[ix["LoanStatus"]], row[ix[C.F_FIRST_DISBURSEMENT]], row[ix["PaidInFullDate"]],
+                                      row[ix["ChargeOffDate"]]):
                     continue
                 if t is None:
                     t = LoanTable(S.parse_date(row[ix["AsOfDate"]]))
