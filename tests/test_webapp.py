@@ -928,7 +928,8 @@ def test_release_has_no_paid_in_full_dates_before_the_static_pool_cutoff():
     assert years[SP.PIF_DATES_FROM] > 5 * years[SP.PIF_DATES_FROM + 1]
     t = client.get("/dashboard", params={"period": "20260630", "name": "Shoreham Bank", "state": "RI"}).text
     assert "the SBA FOIA data have no paid-in-full date before" in t and '"pif_dates_from": 2005' in t
-    assert "is not reliable and should not be read from the curves" in t and "not reliable</span>" in t
+    # the caveat now sits under the Workbook tables (Static Pool simplification, 16 December 2026; no curves)
+    assert "payoffs before ${SP.pif_dates_from} occurred is not reliable. Charge-off dates are not affected." in t and "not reliable</span>" in t
     assert '"total_formula_missing": {"2025": "A83"}' in t and "has no formula in FalconBridge's original workbook" in t
 
 

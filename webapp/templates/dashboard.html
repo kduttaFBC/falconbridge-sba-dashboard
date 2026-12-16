@@ -865,8 +865,8 @@
 
   const SP = P.static_pool || null;
   let spUnit = "pct";
-  // Static pool tab (client request 16 December 2026): the Workbook tables only; the vintage curves, the pooled
-  // loan-age card and the Implied CPR by loan age card were removed. Every figure comes from the payload.
+  // Static pool tab (client request 16 December 2026): the Workbook tables and their caveats only (the three cards
+  // above them were removed). Every figure comes from the payload.
   function staticPool() {
     const lim = document.getElementById("sp-limit"), tabs = document.getElementById("sp-tables");
     if (!SP || !SP.vintages.length) {

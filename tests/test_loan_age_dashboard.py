@@ -20,6 +20,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import f006_baseline as F6        # noqa: E402 - tests/f006_baseline.py
 import newest_first                    # noqa: E402 - tests/newest_first.py (approved year order)
 from fastapi.testclient import TestClient
 from jinja2 import ChoiceLoader, DictLoader
@@ -167,17 +168,8 @@ def test_kill_switch_pages_identical_to_6e99148_templates(flag, monkeypatch):
     # Static Pool simplification (client request 16 December 2026, every configuration): the three cards above the
     # Workbook tables and their script were removed; everything else is still byte-for-byte the 6e99148 page
     assert 'id="sp-tables"' in new_d and 'id="sp-chips"' not in new_d and 'id="sp-chips"' in old_d
-    assert _without_static_pool(new_d) == _without_static_pool(old_d) and new_c == old_c
+    assert F6.without_static_pool(new_d) == F6.without_static_pool(old_d) and new_c == old_c
 
-
-def _without_static_pool(html):
-    """The page minus the Static Pool sub-tab's markup and script (the region the 16 December 2026 change rewrote)."""
-    for a, b in (('<div class="sub" id="sub-staticpool">', "<!-- ============================================================ Benchmark Analysis -->"),
-                 ("  const SP = P.static_pool || null;", "  // ------------------------------------------------------------ Benchmark Analysis")):
-        i, j = html.index(a), html.index(b)
-        html = html[:i] + html[j:]
-    return html.replace("  // static pool (ChargeOffsByVintage): every figure comes from the payload; curves are the running totals computed\n"
-                        "  // server-side, so nothing is calculated here. Colour follows the vintage (older = darker), never the selection.\n", "")
 
 
 # ---------------------------------------------------------------- c. flag on

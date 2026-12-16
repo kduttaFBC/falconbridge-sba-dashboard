@@ -236,10 +236,19 @@ def test_kill_switch_identical_to_6e99148(old_views, old_tree, monkeypatch):
     for k in new:
         f006_baseline.same_view(k, new[k], old_views[k])
     assert "provisional_naics" not in new["ubb_dashboard"] and "nx-note" not in new["ubb_dashboard"]
-    # static assets (activity.js, CSS) are untouched
+    # static assets (activity.js, CSS) are untouched, except the three vintage-chip rules of the removed Static Pool
+    # charts (client request 16 December 2026), asserted line for line
+    gone = [b".sp-sel { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }",
+            b".sp-chip .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: baseline; }",
+            b".sp-chip.on .sw { box-shadow: 0 0 0 1.5px #fff; }"]
     for f in sorted((ROOT / "webapp" / "static").rglob("*")):
         if f.is_file():
-            assert f.read_bytes() == (old_tree / f.relative_to(ROOT)).read_bytes(), f
+            old = (old_tree / f.relative_to(ROOT)).read_bytes()
+            if f.name == "style.css":
+                lines = old.split(b"\n")
+                assert all(lines.count(g) == 1 for g in gone)
+                old = b"\n".join(x for x in lines if x not in gone)
+            assert f.read_bytes() == old, f
 
 
 # ------------------------------------------------------------------ switch on

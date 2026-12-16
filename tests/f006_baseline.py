@@ -127,6 +127,11 @@ def same_payload(new, old):
     for e in (n.get("eligibility") or {}).get("status_map", []):
         if e.get("source", "").endswith(NEW_STATUS_NOTE):
             e["source"] = e["source"][:-len(NEW_STATUS_NOTE)] + OLD_STATUS_NOTE
+    if isinstance(o.get("static_pool"), dict) and isinstance(n.get("static_pool"), dict):
+        # Static Pool simplification (client request 16 December 2026): the chart-only keys left the payload; every
+        # other static-pool value is still compared
+        assert not {"default_vintages", "band_labels"} & set(n["static_pool"])
+        o = dict(o, static_pool={k: v for k, v in o["static_pool"].items() if k not in ("default_vintages", "band_labels")})
     assert n == o
     check_data_quality(new["data_quality"], old["data_quality"])
 
@@ -137,7 +142,27 @@ def norm_page(t):
     import re
     if NEW_STATUS_NOTE in t:
         t = t.replace(NEW_STATUS_NOTE, OLD_STATUS_NOTE)
+    t = without_static_pool(t)
     return re.sub(r'<script id="payload" type="application/json">.*?</script>', "<payload>", t, flags=re.S)
+
+
+STATIC_POOL_REGIONS = (
+    ('<div class="sub" id="sub-staticpool">', "<!-- ============================================================ Benchmark Analysis -->"),
+    ("  const SP = P.static_pool || null;", "  // ------------------------------------------------------------ Benchmark Analysis"))
+OLD_STATIC_POOL_COMMENT = (
+    "  // static pool (ChargeOffsByVintage): every figure comes from the payload; curves are the running totals computed\n"
+    "  // server-side, so nothing is calculated here. Colour follows the vintage (older = darker), never the selection.\n")
+
+
+def without_static_pool(html):
+    """A dashboard page minus the Static Pool sub-tab's markup and script, the region the Static Pool simplification
+    (client request 16 December 2026) rewrote; pages without the region are returned unchanged. The region itself is
+    tested in tests/test_webapp.py (test_static_pool_page_keeps_existing_sub_tabs_and_labels)."""
+    for a, b in STATIC_POOL_REGIONS:
+        if a in html and b in html:
+            i, j = html.index(a), html.index(b)
+            html = html[:i] + html[j:]
+    return html.replace(OLD_STATIC_POOL_COMMENT, "")
 
 
 def same_book(new, old):

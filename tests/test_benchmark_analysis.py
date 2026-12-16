@@ -286,7 +286,12 @@ def test_dashboard_html_kill_switch_equals_6e99148_template(real):
     from webapp import app as A
     env = A.templates.env
     orig_loader = env.loader
-    assert _render(None, real["off"]) == _render(base, real["off"])
+    # Static Pool simplification (16 December 2026, every configuration): the region it rewrote is compared in
+    # test_webapp; the rest of the kill-switch page is still byte-for-byte the 6e99148 page
+    import f006_baseline as F6
+    off_new, off_old = _render(None, real["off"]), _render(base, real["off"])
+    assert 'id="sp-chips"' in off_old and 'id="sp-chips"' not in off_new
+    assert F6.without_static_pool(off_new) == F6.without_static_pool(off_old)
     html_on = _render(None, real["on"])
     assert 'id="bsp-card"' in html_on and "SBA static pool</h2>" in html_on and 'id="bsp-liq"' not in html_on
     assert "Methodology confirmed by FalconBridge, 8 December 2026" in html_on and "pending client confirmation" not in html_on
