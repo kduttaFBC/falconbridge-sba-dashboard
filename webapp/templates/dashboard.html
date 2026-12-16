@@ -846,7 +846,7 @@
         const txt = await r.text();
         let res = null; try { res = JSON.parse(txt); } catch (_) { /* not JSON: an error page */ }
         if (!r.ok || !res) throw new Error((res && res.detail) || `the server answered ${r.status}`);
-        if (pick.options.length === 1) pick.insertAdjacentHTML("beforeend", rankIndustries(res.industries).map((x) => `<option value="${esc(x)}">${esc(x === "N/A" ? "N/A (no NAICS code)" : x)}</option>`).join(""));
+        if (pick.options.length === 1) pick.insertAdjacentHTML("beforeend", rankIndustries(res.industries).map((x) => `<option value="${esc(x)}">${esc(ind(x))}</option>`).join(""));   // the table's own labels (ind)
         pick.value = ind;
         render(res.view); st.textContent = "";
         // the link and every form carry the industry and (once chosen) the section's N, so Save records them
