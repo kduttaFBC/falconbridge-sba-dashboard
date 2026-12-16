@@ -253,9 +253,24 @@ MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "
 def _shown(rate):
     """A rate as the displayed percentage (two decimals, half-up) as a Decimal; None stays None."""
     from decimal import ROUND_HALF_UP, Decimal
-    if rate is None:
-        return None
+    if rate is None or isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate):
+        return None                    # hotfix 15 December 2026: never a crash on a non-finite or complex value
     return (Decimal(repr(rate)) * 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _exact_pc(rate):
+    """A rate for an explanation: two decimals, or four when two would hide that it is not exactly 100%."""
+    d = _shown(rate)
+    return f"{rate * 100:.4f}%" if d == 100 and rate != 1 else _pc(d)
+
+
+def _side(key):
+    return "the bank" if key == "bank" else "the SBA benchmark"
+
+
+OVER_100_NOTE = ("An annual rate can exceed 100% when loans disbursed and repaid within the same year count in that "
+                 "year's payoffs but not in its estimated opening balance (which holds only loans outstanding at the "
+                 "start of the year).")
 
 
 def _pc(d):
@@ -434,6 +449,16 @@ def average(years, bench, as_of, wanted=None):
                   "from 2006 onward, so no average is available." if not pool else "No completed year shown has a rate for " +
                   ("both the bank and the SBA benchmark." if bench else "the bank."))
         return {"available": False, "reason": reason, "notes": [part_note] if part_note else []}
+    keys = ("bank", "sba") if bench else ("bank",)
+    # Hotfix 15 December 2026: a rate above 100% makes (1 - rate) negative, so the geometric average is undefined (a
+    # negative product has no real N-th root). The rates are kept and shown; only the average is not given.
+    over = [(x, k) for x in use for k in keys if x[k] > 1]
+    if over:
+        named = "; ".join(f"{x['label']}: {_side(k)} {_exact_pc(x[k])}" for x, k in over)
+        return {"available": False, "over_100": [{"year": x["year"], "side": k, "rate": x[k]} for x, k in over],
+                "reason": "Average not available: the Average Implied CPR is undefined when an annual rate in the "
+                          f"period exceeds 100% ({named}). The annual rates are shown as calculated.",
+                "notes": [OVER_100_NOTE] + ([part_note] if part_note else [])}
     n = len(use)
     geo = lambda key: 1.0 - math.prod(1.0 - x[key] for x in use) ** (1.0 / n)  # noqa: E731
     b = geo("bank")
@@ -447,6 +472,11 @@ def average(years, bench, as_of, wanted=None):
              + ("the same)." if diff == 0 else f"{_pts(diff)} {'higher' if diff > 0 else 'lower'}).")
              if ss is not None else "."))
     notes = [part_note] if part_note else []
+    full = [(x, k) for x in use for k in keys if x[k] == 1]
+    if full:
+        notes.append("An annual rate of exactly 100% (" + "; ".join(f"{x['label']}: {_side(k)}" for x, k in full) +
+                     ") means the year's whole estimated opening balance was paid off; it is included, and it makes "
+                     "that side's average 100.00%.")
     if missing:
         notes.append("Not included (no rate" + (" for the bank or the SBA benchmark" if bench else "") + "): "
                      + ", ".join(x["label"] for x in missing) + f". The average is over the other {n}.")

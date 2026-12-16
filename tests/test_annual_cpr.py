@@ -397,3 +397,50 @@ def test_ubb_criteria_switch_off_consistent_with_the_approved_na_display(monkeyp
         assert [got[k]["annual_cpr"]["first"] for k in ("5y", "10y", "20y")] == [2021, 2016, 2006]
     finally:
         clear()
+
+
+# ---------------------------------------------------------------- hotfix 15 December 2026: rates above 100%
+def test_rate_above_100_percent_makes_the_average_unavailable_not_a_crash(approved):
+    """An annual rate above 100% (same-year originate-and-repay loans with a small opening balance) made the product of
+    (1 - rate) negative; with an odd count its N-th root was complex and the dashboard failed (HTTP 500). The rate is
+    kept and shown; the average is 'not available', naming the year, the side and the rate."""
+    for over in ([2.62], [2.62, 1.5]):                                  # odd count (the crash) and even count
+        bank = [row(y, 0.05) for y in range(2021, 2026 - len(over))] + \
+               [row(2026 - len(over) + i, r) for i, r in enumerate(over)]
+        a = I.annual(sec(bank, [row(y, 0.07) for y in range(2021, 2026)], as_of="2025-12-31"), HZ5)
+        av = a["average"]
+        assert av["available"] is False and av["reason"].startswith("Average not available: ")
+        y262 = 2026 - len(over)
+        assert f"{y262}: the bank 262.00%" in av["reason"] and av["notes"][0] == I.OVER_100_NOTE
+        assert [y["bank_text"] for y in a["years"] if y["year"] == y262] == ["262.00%"]   # never capped or dropped
+    # the SBA side too; a rate that rounds to 100.00% but exceeds it is named with four decimals
+    a = I.annual(sec([row(y, 0.05) for y in range(2021, 2026)],
+                     [row(y, 0.07) for y in range(2021, 2025)] + [row(2025, 1.0000049)], as_of="2025-12-31"), HZ5)
+    assert a["average"]["available"] is False and "2025: the SBA benchmark 100.0005%" in a["average"]["reason"]
+
+
+def test_rate_of_exactly_100_percent_is_averaged_and_explained(approved):
+    a = I.annual(sec([row(y, 0.05) for y in range(2021, 2025)] + [row(2025, 1.0)],
+                     [row(y, 0.07) for y in range(2021, 2026)], as_of="2025-12-31"), HZ5)
+    av = a["average"]
+    assert av["available"] is True and av["bank"] == 1.0 and av["bank_text"] == "100.00%"
+    assert any(n.startswith("An annual rate of exactly 100% (2025: the bank)") for n in av["notes"])
+    assert not any("exactly 100%" in n for n in I.annual(sec(BANK, SBA), HZ5)["average"]["notes"])   # usual case
+
+
+def test_shown_never_raises_on_non_finite_values():
+    assert I._shown(complex(0.1, 0.2)) is None and I._shown(float("nan")) is None and I._shown(float("inf")) is None
+    assert str(I._shown(0.146367)) == "14.64" and I._shown(None) is None
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+@pytest.mark.parametrize("sel,q", [
+    ({"name": "Security Financial Bank", "state": "WI", "cert": "14222"}, {}),
+    ({"name": "Security Financial Bank", "state": "WI", "cert": "14222"}, {"na": "1", "horizon": "20y"}),
+    ({"name": "Five Star Bank", "state": "CA", "cert": ""}, {}),
+    ({"name": "FirstBank", "state": "TN", "cert": "8663"}, {"seg": "above", "na": "1"})])
+def test_reported_lenders_render_with_the_average_explained(released, sel, q):
+    r = client.get("/dashboard", params={"period": P, **sel, "threshold": "350,000", **q})
+    assert r.status_code == 200
+    av = page_payload(r.text)["annual_cpr"]["average"]
+    assert av["available"] is False and "exceeds 100%" in av["reason"] and av["over_100"]
