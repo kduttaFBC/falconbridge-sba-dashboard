@@ -227,3 +227,95 @@ def test_earlier_criteria_follow_the_pages_r5_benchmark(monkeypatch):
     off = client.get("/dashboard/prepayment/sba-industry", params={**q, "horizon": "10y", "industry": ""}).json()
     assert "Full history only" in off["view"]["unavailable"]
     AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear()      # noqa: E702
+
+
+# ---------------------------------------------------------------- Release 2.1: industries and AsOfDate from the cached result
+def _route(**q):
+    return client.get("/dashboard/prepayment/sba-industry", params={**Q10, **q})
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_cached_result_replaces_the_lender_reload_with_identical_output(released, monkeypatch):
+    AN._result_cache.clear()
+    fallback = {k: _route(industry=k).json() for k in ("", "Full-Service Restaurants")}      # no cached result yet
+    assert client.get("/dashboard", params=Q10).status_code == 200                        # the page caches its result
+    def no_reload(*a, **k):
+        raise AssertionError("the lender's records were reloaded")
+    monkeypatch.setattr(AN, "bank_data", no_reload)
+    for k, want in fallback.items():
+        assert _route(industry=k).json() == want                                          # identical, no reload
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_without_a_cached_result_the_original_path_is_taken(released, monkeypatch):
+    AN._result_cache.clear()
+    calls = []
+    real = AN.bank_data
+    monkeypatch.setattr(AN, "bank_data", lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert _route(industry="").status_code == 200 and calls
+    assert AN.cached_scope(P, A.GB.resolve(P, *UBB.values()), 350000, A.resolve_pinned(P, "10y", "", "", "", "350,000", "", "")) is None
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_another_populations_result_is_never_used(released):
+    """Different criteria are different keys; an entry whose identity does not match the request is refused."""
+    AN._result_cache.clear()
+    assert client.get("/dashboard", params={**Q10, "seg": "below"}).status_code == 200    # only the Small population cached
+    sel = A.GB.resolve(P, *UBB.values())
+    total = A.resolve_pinned(P, "10y", "", "", "", "350,000", "total", "0")
+    small = A.resolve_pinned(P, "10y", "", "", "", "350,000", "below", "0")
+    assert AN.cached_scope(P, sel, 350000, total) is None and AN.cached_scope(P, sel, 350000, small) is not None
+    assert AN.cached_scope(P, sel, 500000, small) is None                                  # other threshold
+    other = A.GB.resolve(P, "Northeast Bank", "ME", "19690")
+    assert AN.cached_scope(P, other, 350000, small) is None                                 # other lender
+    # a corrupted entry (identity not the request's) under the request's key: refused, original path taken
+    key = (P, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), 350000) + AN.HZ.key(small)
+    entry = AN._result_cache[key]
+    AN._result_cache[key] = dict(entry, criteria=dict(entry["criteria"], bank_name="Someone Else"))
+    try:
+        assert AN.cached_scope(P, sel, 350000, small) is None
+    finally:
+        AN._result_cache[key] = entry
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_two_lenders_cached_each_gets_its_own_industries(released):
+    AN._result_cache.clear()
+    neb = {**Q10, "name": "Northeast Bank", "state": "ME", "cert": "19690"}
+    want = {}
+    for q in (Q10, neb):                                          # reference: the original path (nothing cached)
+        want[q["name"]] = client.get("/dashboard/prepayment/sba-industry", params={**q, "industry": ""}).json()
+    for q in (Q10, neb):
+        client.get("/dashboard", params=q)
+    for q in (neb, Q10, neb):                                     # interleaved: each request reads only its own key
+        assert client.get("/dashboard/prepayment/sba-industry", params={**q, "industry": ""}).json() == want[q["name"]]
+
+
+def test_busy_lock_falls_back_quickly(monkeypatch):
+    import threading
+    import time
+    monkeypatch.setattr(AN, "RESULT_PEEK_WAIT_S", 0.2)
+    held, release = threading.Event(), threading.Event()
+    def hold():
+        with AN._lock:
+            held.set(); release.wait(5)
+    t = threading.Thread(target=hold); t.start(); held.wait(5)
+    try:
+        t0 = time.monotonic()
+        assert AN.cached_scope(P, {"bank_name": "X", "bank_state": "CA", "cert": "1", "location_ids": []}, 350000,
+                               {"kind": "full", "filter": False}) is None
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        release.set(); t.join()
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_saved_analysis_verification_unchanged(released, monkeypatch):
+    monkeypatch.setattr(A, "submit_job", lambda *a, **k: {"id": "d" * 32})
+    r = client.post("/analyses", data={"token": A.FORM_TOKEN, "period": P, **UBB, "threshold": "350000"}, follow_redirects=False)
+    aid = r.headers["location"].rsplit("/", 1)[1]
+    client.get("/dashboard", params={"period": P, **UBB, "threshold": "350,000"})          # a cached live result exists
+    seen = []
+    real = A.saved_source_problems
+    monkeypatch.setattr(A, "saved_source_problems", lambda *a, **k: seen.append(1) or real(*a, **k))
+    assert client.get(f"/analyses/{aid}/prepayment/sba-industry").status_code == 200 and seen   # still verified

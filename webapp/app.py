@@ -1022,8 +1022,11 @@ def dashboard_sba_industry(request: Request, period: str, name: str, state: str,
         h = resolve_pinned(period, horizon, hstart, hend, hpin, threshold, seg, na)
     except GB.HZ.HorizonError as e:
         return _json_refusal(400, f"Analysis horizon not valid: {e}")
+    t, terr = AN.parse_threshold(threshold)          # the threshold exactly as the dashboard route resolves it
+    if terr:
+        t = GB.GC.BENCHMARK_STANDARD_MIN
     try:
-        industries, sec = AN.sba_industry(period, sel, h, industry or None)
+        industries, sec = AN.sba_industry(period, sel, h, industry or None, threshold=t)
     except ValueError as e:
         return _json_refusal(400, str(e))
     return {"industries": industries, "view": ICPR.sba_view(sec, h, sba_n, industry or None),

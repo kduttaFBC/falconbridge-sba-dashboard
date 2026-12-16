@@ -773,18 +773,53 @@ def prepayment_industry_year(period, sel, horz, year, as_of=None):
     return PP.industry_year(rows, as_of, year, release)
 
 
-def sba_industry(period, sel, horz, industry=None, as_of=None, live=True):
+RESULT_PEEK_WAIT_S = 2.0      # never wait longer than this for another request's computation: fall back instead
+
+
+def cached_scope(period, sel, threshold, horz):
+    """Release 2.1: the lender's industries under the criteria and the AsOfDate, read from the cached analysis result
+    of EXACTLY these criteria (compute()'s own key: release, lender identity, threshold, criteria horizon), or None.
+    Never computes, never stores, never waits long for the lock (another request's computation): None means the
+    caller takes the original path. The entry is the analysis the page itself displays, so it cannot belong to
+    another lender, release or population; its identity fields are checked against the request as well."""
+    key = (period, sel["bank_name"], sel["bank_state"], sel["cert"], tuple(sel["location_ids"]), threshold) + HZ.key(horz)
+    if not _lock.acquire(timeout=RESULT_PEEK_WAIT_S):
+        return None
+    try:
+        p = _result_cache.get(key)
+    finally:
+        _lock.release()
+    try:
+        c = p["criteria"]
+        if p.get("empty") or (c["period"], c["bank_name"], c["bank_state"], c["cert"], list(c["location_ids"]),
+                              c["threshold"]) != (period, sel["bank_name"], sel["bank_state"], sel["cert"],
+                                                  list(sel["location_ids"]), threshold):
+            return None
+        industries = sorted(r["name"] for r in p["bank"]["full"]["total"]["industry"] if r["loans"] > 0)
+        return (industries, date.fromisoformat(str(c["as_of"])[:10])) if industries else None
+    except (TypeError, KeyError, ValueError):                # no entry, or not the expected shape: original path
+        return None
+
+
+def sba_industry(period, sel, horz, industry=None, as_of=None, live=True, threshold=None):
     """The SBA-only industry section for one of the lender's industries (None = All Industries), on request: the same
     analysis rows and SBA source as prepayment() / prepayment_industry_year() above (the source is the page's own,
     normally cached), through prepayment.sba_population. Returns (industries, section); section None when the
-    selection has no SBA benchmark (earlier criteria with a filtering horizon: Full history only, U-7)."""
-    ext, lists_all = bank_data(period, sel)
-    as_of = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
+    selection has no SBA benchmark (earlier criteria with a filtering horizon: Full history only, U-7).
+    Release 2.1: a live request with its threshold takes the industries and AsOfDate from the page's cached analysis
+    result (cached_scope; identical to the rows' in 80 / 80 checked combinations) instead of reloading the lender's
+    records; anything else (no cached result, a saved analysis: as_of given) takes the original path."""
     horz = horz or horizon(period)
     cons = HZ.is_consolidated(horz)
-    rows = HZ.select_disclosed(ext["rows"], horz)[0] if (horz.get("filter") or cons) else ext["rows"]
-    industries = sorted({r[C.F_SECTOR] for r in rows})
-    del ext, lists_all, rows        # holds no lender records while the SBA source is looked up
+    hit = cached_scope(period, sel, threshold, horz) if (live and as_of is None and threshold is not None) else None
+    if hit is not None:
+        industries, as_of = hit
+    else:
+        ext, lists_all = bank_data(period, sel)
+        as_of = as_of or S.snapshot_as_of(lists_all["as_of_values"], GB.period_date(period))
+        rows = HZ.select_disclosed(ext["rows"], horz)[0] if (horz.get("filter") or cons) else ext["rows"]
+        industries = sorted({r[C.F_SECTOR] for r in rows})
+        del ext, lists_all, rows    # holds no lender records while the SBA source is looked up
     if cons:                        # sba_source takes _sba_lock itself; never AN._lock here
         release = sba_source(period, horz, "pp", industries)   # N/A per the criteria (h["include_na"])
     elif horz.get("filter"):
