@@ -839,18 +839,18 @@
       tabs.hidden = !V.rows.length;
       document.getElementById("t-sbai-year").innerHTML = table(SBAI_HEAD, V.rows.slice().reverse().map((r) => ({cls: r.pif_dates_caveat ? "muted" : "", cells: sbaiCells(r)})));
     };
-    const load = async (ind, n) => {
+    const load = async (want, n) => {      // not "ind": that is the page's industry-label helper
       st.textContent = "Calculating…"; pick.disabled = true;
       try {
-        const r = await fetch(card.dataset.src + new URLSearchParams(Object.assign({industry: ind}, n ? {sba_n: n} : {})).toString(), {headers: {Accept: "application/json"}});
+        const r = await fetch(card.dataset.src + new URLSearchParams(Object.assign({industry: want}, n ? {sba_n: n} : {})).toString(), {headers: {Accept: "application/json"}});
         const txt = await r.text();
         let res = null; try { res = JSON.parse(txt); } catch (_) { /* not JSON: an error page */ }
         if (!r.ok || !res) throw new Error((res && res.detail) || `the server answered ${r.status}`);
         if (pick.options.length === 1) pick.insertAdjacentHTML("beforeend", rankIndustries(res.industries).map((x) => `<option value="${esc(x)}">${esc(ind(x))}</option>`).join(""));   // the table's own labels (ind)
-        pick.value = ind;
+        pick.value = want;
         render(res.view); st.textContent = "";
         // the link and every form carry the industry and (once chosen) the section's N, so Save records them
-        if (ind || qs.has("sba_ind")) keepParam("sba_ind", ind);
+        if (want || qs.has("sba_ind")) keepParam("sba_ind", want);
         const SN = res.view.annual && res.view.annual.n_input;
         if (SN && (n || qs.has("sba_n"))) keepParam("sba_n", SN.selected);
       } catch (e) { st.textContent = "Could not be calculated: " + e.message; }
