@@ -98,3 +98,4 @@ Do not run the entire regression suite automatically for every change. Choose te
 | H-5 | 2026-12-16 | `implied_cpr.HORIZON_YEARS` against `bank_workbook_generator/horizon.py` | Preset horizon lengths are defined in two places | Open |
 | H-6 | 2026-12-16 | `analysis.static_pool` `default_vintages` / `band_labels` | Existed only for the removed Static Pool charts | Removed in the N-input release |
 | H-7 | 2026-12-16 | `webapp/implied_cpr.py` / `prepayment.py` 2006 floor | Documented as governed while U-6 was still open | Closed: client approved 2026-12-16 (C-14) |
+| H-8 | 2026-12-16 | `dashboard.html` industries() and rankIndustries() | The Industry exposure ranking expression appears twice: industries() is in the kill-switch-identical part of the page, so it cannot be shared yet | Open (display only) |

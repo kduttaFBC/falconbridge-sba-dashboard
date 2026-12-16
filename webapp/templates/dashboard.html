@@ -810,6 +810,16 @@
   const SBAI_HEAD = ["Year", "Est. opening balance", "Paid in full ($)", "#", "Paid-in-full rate", "Charged off ($ orig.)", "#", "Liquidation rate", "Charge-off ($)", "Loss severity"];
   const sbaiCells = (r) => [esc(r.partial ? `${r.year} (${r.months} mo.)` : String(r.year)), money(r.opening), money(r.pif), int(r.pif_n), pct(r.pif_rate),
     money(r.co), int(r.co_n), pct(r.liq_rate), money(r.co_amt), pct(r.severity)];
+  // Dropdown order (client request 16 December 2026): the Industries tab's "Industry exposure" ranking, i.e. the
+  // lender's original gross amount per industry in this page's population, largest first, ties in the server's order
+  // (GrossApproval descending, then alphabetical); the same expression as industries(), whose code sits in the
+  // kill-switch-identical part of the page. Every eligible industry is listed; any not in the table follows
+  // alphabetically. Display order only: the population and figures are unchanged.
+  function rankIndustries(names) {
+    const order = new Map(B.full.total.industry.filter((r) => r.loans > 0).sort((a, b) => b.orig - a.orig).map((r, i) => [r.name, i]));
+    const at = (x) => order.has(x) ? order.get(x) : Infinity;
+    return names.slice().sort((a, b) => (at(a) - at(b)) || (at(a) === Infinity ? a.localeCompare(b) : 0));
+  }
   function sbaIndustry() {
     const card = document.getElementById("sbai-card");
     if (!card || card.dataset.loaded) return;
@@ -836,7 +846,7 @@
         const txt = await r.text();
         let res = null; try { res = JSON.parse(txt); } catch (_) { /* not JSON: an error page */ }
         if (!r.ok || !res) throw new Error((res && res.detail) || `the server answered ${r.status}`);
-        if (pick.options.length === 1) pick.insertAdjacentHTML("beforeend", res.industries.map((x) => `<option value="${esc(x)}">${esc(x === "N/A" ? "N/A (no NAICS code)" : x)}</option>`).join(""));
+        if (pick.options.length === 1) pick.insertAdjacentHTML("beforeend", rankIndustries(res.industries).map((x) => `<option value="${esc(x)}">${esc(x === "N/A" ? "N/A (no NAICS code)" : x)}</option>`).join(""));
         pick.value = ind;
         render(res.view); st.textContent = "";
         // the link and every form carry the industry and (once chosen) the section's N, so Save records them
