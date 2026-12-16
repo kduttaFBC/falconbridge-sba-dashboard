@@ -319,3 +319,21 @@ def test_saved_analysis_verification_unchanged(released, monkeypatch):
     real = A.saved_source_problems
     monkeypatch.setattr(A, "saved_source_problems", lambda *a, **k: seen.append(1) or real(*a, **k))
     assert client.get(f"/analyses/{aid}/prepayment/sba-industry").status_code == 200 and seen   # still verified
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_f4_only_industry_is_listed_on_both_paths(released):
+    """An industry whose only lender loan is first disbursed after the AsOfDate (rule F4: in the population, in no
+    year): Grasshopper Bank (NY 59113), Wholesale Trade Agents and Brokers, FD 2026-10-01 (September release). The
+    cached result's industry table counts it, so the cached path lists it exactly as the original path does."""
+    q = {"period": P, "name": "Grasshopper Bank National Association", "state": "NY", "cert": "59113", "threshold": "350,000"}
+    sel = A.GB.resolve(P, q["name"], q["state"], q["cert"])
+    for na in ("0", "1"):
+        AN._result_cache.clear()
+        fallback = client.get("/dashboard/prepayment/sba-industry", params={**q, "na": na, "industry": ""}).json()
+        client.get("/dashboard", params={**q, "na": na})
+        h = A.resolve_pinned(P, "full", "", "", "", "350,000", "", na)
+        assert AN.cached_scope(P, sel, 350000, h) is not None                               # the cached path is taken
+        cached = client.get("/dashboard/prepayment/sba-industry", params={**q, "na": na, "industry": ""}).json()
+        assert cached == fallback and "Wholesale Trade Agents and Brokers" in cached["industries"]
+        assert len(cached["industries"]) == 176 and cached["view"]["loans"] == 983063
