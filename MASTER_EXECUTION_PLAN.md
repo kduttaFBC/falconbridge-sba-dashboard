@@ -44,6 +44,7 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 | C-7 | Partial year | Shown as observed, labelled with the months covered; **never annualized** |
 | C-8 | Benchmark | All eligible SBA 7(a) loans in the lender's industries. The $350,000 and term overlays are optional, and wait for U-3 and U-4. |
 | C-9 | Past-maturity data | "Treat like paid in full" in principle. **Not implemented** until U-2 specifies it. |
+| C-14 | Earliest CPR year (client approved 2026-12-16; closes U-6) | Annual Implied CPR charts and the Average Implied CPR start in **2006**. The SBA FOIA data have no PaidInFullDate before May 2005, and every earlier payoff is dated 2005, so the rates of years before 2006 are not reliable. Rules: (1) the earliest year that can be averaged is 2006 (`prepayment.PIF_DATES_RELIABLE_FROM`); (2) the maximum N stays dataset-derived, from the completed calendar years from 2006 within the selected period (C-13), with no fixed cap; (3) annual figures before 2006 remain in the Annual figures tables, greyed, with the existing data-quality caveats; (4) the same rule applies to the lender vs SBA card and to the SBA industry section. |
 
 **Existing validated rules applied unchanged**
 - **Eligibility** (`source_data.exclusion_reason`): LoanStatus present and not CANCLD, with a FirstDisbursementDate.
@@ -64,7 +65,7 @@ For a population of loans, keyed by industry (NaicsDescription) and calendar yea
 | U-3 | $350,000 boundary: the benchmark uses ≤ $350,000 = Small; the Lending Activity KPI uses < $350,000 | No size overlay on the prepayment analytics |
 | U-4 | CRE term rule: the workbook uses > 120 months (D-06 direction of 2026-12-04); the client described > 15 years as real estate | No term overlay on the prepayment analytics |
 | U-5 | Approval-year filter for the prepayment benchmark | None applied (C-8 "all eligible loans"). Orig_v2 (FY2000+) is unchanged. |
-| U-6 | Display of years before 2006 (the public data has no PaidInFullDate before 2005) | Table: grey rows with a caveat. Charts start in 2006. |
+| ~~U-6~~ | ~~Display of years before 2006~~ | **Closed 2026-12-16: client approved, recorded as C-14 (§3).** |
 | U-7 | Analysis horizon and the prepayment benchmark: the release grid has no approval-date dimension | Under a horizon the lender cohort is shown alone, with a note. The benchmark is shown for Full history. |
 | D-01 to D-13 | Existing client decision register | See `reports/investigation_2026-12-04/Prepayment_Analytics_Decision_and_Implementation_Plan_2026-12-06.md`, Part B |
 
@@ -403,3 +404,4 @@ Phase A must pass its validation before Phase B starts. Deferred: expanded expor
 | 2026-12-08 | Flexible loan population analysis (FP-1..FP-6, FA-1..FA-4) assessed (§9): architecture, traceability, plan, questions Q-13..Q-20. Not started pending approval. Password protection deferred; activity audit history a separate track. |
 | 2026-12-08 | §9.5 revised: minimum-change plan (loan table, filter, aggregator, one page), core ~1 week; exports, saved populations, FD horizon on lender dashboards and activity history as separate tracks. Not started. |
 | 2026-12-08 | Owner approved population analysis Phases A, B, C (conditions §9.5), starting after R-2026-12-08b is deployed and validated; A validated before B. |
+| 2026-12-16 | U-6 closed: the client approved 2006 as the earliest Average Implied CPR year (C-14). Documentation only: the floor was already implemented and disclosed (introduced 2026-12-06 as data-quality handling; disclosure directed by the owner 2026-12-15). |

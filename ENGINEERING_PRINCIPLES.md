@@ -36,8 +36,7 @@ change already touches.
 | Type | What it is | Who changes it | Examples |
 |---|---|---|---|
 | **User-configurable criteria** | Chosen on the page; recorded in links and saved analyses | The user | Lender, FOIA release, analysis horizon (preset or custom dates), threshold, loan segment, N/A option, N of the Average Implied CPR |
-| **Governed methodology parameters** | Approved rules, each defined once in code with its decision reference | Client or owner decision, recorded in `MASTER_EXECUTION_PLAN.md` | Minimum N of 2 (`implied_cpr.N_MIN`); preset horizon lengths (`implied_cpr.HORIZON_YEARS`); FY2000 benchmark floor; F-006 date-order exclusion; geometric average formula (C-11) |
-| **Pending decision (implemented provisionally)** | Applied in code, disclosed on the page, but NOT recorded as a client or owner decision | Needs an explicit decision recorded in `MASTER_EXECUTION_PLAN.md` | The 2006 floor for paid-in-full dates (`prepayment.PIF_DATES_RELIABLE_FROM`): introduced by the developer on 6 Dec 2026 as data-quality handling of open decision U-6 (no PaidInFullDate before May 2005); the owner directed its disclosure and verification on 15 Dec 2026; no client approval is recorded. It limits the Annual Implied CPR years and the maximum N (Full history / FY2000 onward: 2006 to the last completed year) |
+| **Governed methodology parameters** | Approved rules, each defined once in code with its decision reference | Client or owner decision, recorded in `MASTER_EXECUTION_PLAN.md` | Earliest CPR year 2006 (`prepayment.PIF_DATES_RELIABLE_FROM`; C-14, client approved 2026-12-16); minimum N of 2 (`implied_cpr.N_MIN`); preset horizon lengths (`implied_cpr.HORIZON_YEARS`); FY2000 benchmark floor; F-006 date-order exclusion; geometric average formula (C-11) |
 | **Dataset-derived values** | Calculated from the selected release at run time; never typed in | Nobody: they follow the data | AsOfDate; whether the last year is partial; the last completed calendar year; the years with a rate; the maximum N; eligible loan counts |
 
 ## 3. Risk-based testing and test impact analysis (owner, 16 December 2026)
@@ -98,4 +97,4 @@ Do not run the entire regression suite automatically for every change. Choose te
 | H-4 | 2026-12-16 | FY2000 floor `"1999-10-01"` in `traceability.py`, `audit_export.py`, `insights.py`, `compare.py` and `dashboard.html` | One governed date written in several places | Open |
 | H-5 | 2026-12-16 | `implied_cpr.HORIZON_YEARS` against `bank_workbook_generator/horizon.py` | Preset horizon lengths are defined in two places | Open |
 | H-6 | 2026-12-16 | `analysis.static_pool` `default_vintages` / `band_labels` | Existed only for the removed Static Pool charts | Removed in the N-input release |
-| H-7 | 2026-12-16 | `webapp/implied_cpr.py` / `prepayment.py` 2006 floor | Documented above as governed although U-6 is still open; corrected to "pending decision" | Wording corrected; decision open |
+| H-7 | 2026-12-16 | `webapp/implied_cpr.py` / `prepayment.py` 2006 floor | Documented as governed while U-6 was still open | Closed: client approved 2026-12-16 (C-14) |
