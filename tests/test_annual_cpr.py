@@ -454,7 +454,9 @@ def test_shown_never_raises_on_non_finite_values():
 @pytest.mark.skipif(not HAVE, reason="release folder absent")
 @pytest.mark.parametrize("sel,q", [
     ({"name": "Security Financial Bank", "state": "WI", "cert": "14222"}, {}),
-    ({"name": "Security Financial Bank", "state": "WI", "cert": "14222"}, {"na": "1", "horizon": "20y"}),
+    ({"name": "Security Financial Bank", "state": "WI", "cert": "14222"}, {"na": "1"}),
+    # under C-12 (the horizon's loans) a short horizon can also exceed 100%: Unity Bank 2022, 262% (Small, $500,000)
+    ({"name": "Unity Bank", "state": "NJ", "cert": "33503"}, {"horizon": "5y", "seg": "below", "threshold": "500,000"}),
     ({"name": "Five Star Bank", "state": "CA", "cert": ""}, {}),
     ({"name": "FirstBank", "state": "TN", "cert": "8663"}, {"seg": "above", "na": "1"})])
 def test_reported_lenders_render_with_the_average_explained(released, sel, q):
@@ -462,3 +464,16 @@ def test_reported_lenders_render_with_the_average_explained(released, sel, q):
     assert r.status_code == 200
     av = page_payload(r.text)["annual_cpr"]["average"]
     assert av["available"] is False and "exceeds 100%" in av["reason"] and av["over_100"]
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_c12_last_20_years_of_a_reported_lender_has_no_rate_above_100_percent(released):
+    """C-12: Security Financial Bank's 208.70% year (2007) belongs to its full history; its Last 20 years loans
+    (disbursed from October 2006) have no opening balance in 2007, so no rate there exceeds 100% and the average is
+    available (independently checked 15 December 2026: 20.01% / 10.33% over 16 years)."""
+    r = client.get("/dashboard", params={"period": P, "name": "Security Financial Bank", "state": "WI", "cert": "14222",
+                                         "threshold": "350,000", "na": "1", "horizon": "20y"})
+    av = page_payload(r.text)["annual_cpr"]["average"]
+    assert r.status_code == 200 and av["available"] is True and (av["bank_text"], av["sba_text"], av["n"]) == (
+        "20.01%", "10.33%", 16)
+
