@@ -205,3 +205,25 @@ def test_saved_section_refused_when_the_source_cannot_be_verified(released, monk
 def test_kill_switch_has_no_section(monkeypatch):
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", False)
     assert client.get("/dashboard/prepayment/sba-industry", params={**Q10, "industry": ""}).status_code == 404
+
+
+@pytest.mark.skipif(not HAVE, reason="release folder absent")
+def test_earlier_criteria_follow_the_pages_r5_benchmark(monkeypatch):
+    """Approved methodology on, consolidated criteria off (the rollback configuration): the live page's SBA benchmark
+    leaves out the N/A industry (approved R-5) and is shown for Full history only (U-7); the section follows it."""
+    monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", True)
+    monkeypatch.setattr(settings, "ENABLE_PENDING_METHODOLOGY", False)
+    monkeypatch.setattr(settings, "CONSOLIDATED_CRITERIA", False)
+    AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear()      # noqa: E702
+    q = {"period": P, **UBB, "threshold": "350,000"}
+    page = page_payload(client.get("/dashboard", params=q).text)
+    res = client.get("/dashboard/prepayment/sba-industry", params={**q, "industry": ""}).json()
+    assert "N/A" not in res["industries"] and len(res["industries"]) == 379
+    assert res["view"]["loans"] == page["prepayment"]["benchmark"]["loans"] == 1311809
+    a, b = res["view"]["annual"], page["annual_cpr"]
+    assert a["average"]["bank"] == b["average"]["sba"] and a["average"]["window"] == b["average"]["window"]
+    assert all(av["bank"] == b["averages"][k]["sba"] for k, av in a["averages"].items()
+               if k in b["averages"] and b["averages"][k]["window"] == av["window"])
+    off = client.get("/dashboard/prepayment/sba-industry", params={**q, "horizon": "10y", "industry": ""}).json()
+    assert "Full history only" in off["view"]["unavailable"]
+    AN._result_cache.clear(); AN._cre_cache.clear(); AN._bsp_cache.clear()      # noqa: E702
