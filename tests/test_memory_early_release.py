@@ -57,12 +57,12 @@ def _generate_tracked(monkeypatch, tmp_path, name, state, cert, horizon):
 
 def test_out_of_window_rows_released_before_template_phase(monkeypatch, tmp_path):
     out, info, seen = _generate_tracked(monkeypatch, tmp_path, "Bank of Hope", "CA", "26610", {"kind": "5y"})
-    assert seen["window"] == info["rows"] == 1343 and seen["full"] == 37288
+    assert seen["window"] == info["rows"] == 1343 and seen["full"] == 37287            # F-006: BoH 2028/2005 loan
     assert seen["alive_in_template_phase"] == seen["window"]       # only the window's loans remain reachable
-    assert info["extract"]["rows"] is None and info["extract"]["eligible"] == 37288
+    assert info["extract"]["rows"] is None and info["extract"]["eligible"] == 37287
     gi = {str(r[0]): r[1] for r in load_workbook(out, read_only=True)["Generation_Info"].iter_rows(min_row=3, max_col=2,
                                                                                                    values_only=True) if r[0]}
-    assert any(str(v).replace(",", "").find("37288") >= 0 for v in gi.values())   # full-history count still disclosed
+    assert any(str(v).replace(",", "").find("37287") >= 0 for v in gi.values())   # full-history count still disclosed
 
 
 def test_full_history_keeps_every_row(monkeypatch, tmp_path):

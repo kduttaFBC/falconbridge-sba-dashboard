@@ -370,7 +370,8 @@ def test_real_saved_analysis_us_metro_matches_independently_validated_values(tmp
     assert v("bank.full.total.total.cum_loss") == pytest.approx(0.006853292278315892, abs=1e-15)
     assert v("bank.full.total.total.severity") == pytest.approx(0.4277411961617524, abs=1e-13)
     assert v("bank.full.total.total.age") == pytest.approx(36.68441064638783, abs=1e-10)
-    assert v("benchmark.total.total.cum_def") == pytest.approx(0.06594063705869781, abs=1e-12)
+    # F-006 (15 December 2026), independent csv-only recomputation: 20,863,121,811 / 316,373,845,809
+    assert v("benchmark.total.total.cum_def") == pytest.approx(0.06594452129141991, abs=1e-12)
     # engine scope alone (verified bank, release and version) does not make THIS analysis independently verified
     assert pk.header["engine_validation_scope"]["this_bank_and_release_in_engine_scope"] is True
     assert pk.by_key("bank.full.total.total.cum_def").validation_status is VS.RECONCILED_TO_TEMPLATE

@@ -235,7 +235,9 @@ def test_dashboard_panel_united_business_bank():
     assert lender[2025]["opening"] == 379448000.0 and lender[2025]["pif"] == 55538500.0
     assert lender[2025]["pif_rate"] == pytest.approx(0.14636656406147877, rel=1e-12)
     assert lender[2026]["pif_rate"] == pytest.approx(0.0920730645584262, rel=1e-12) and lender[2026]["partial"]
-    assert bench[2025]["pif_rate"] == pytest.approx(0.11769895672571457, rel=1e-12)
+    # F-006 (15 December 2026): $530,000 of 2025 payoffs on loans first disbursed later are excluded (independent csv
+    # roll-forward: 16,229,056,725 / 137,890,659,157; before the rule 0.11769895672571457)
+    assert bench[2025]["pif_rate"] == pytest.approx(0.11769511310060435, rel=1e-12)
     assert p["benchmark"]["industries"] == 380 and p["benchmark"]["industries_missing"] == []
     assert len(p["industries"]) > 0 and len(p["cumulative"]) == 36
     # the section equals the engine's full result

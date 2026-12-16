@@ -63,7 +63,7 @@ def test_save_and_reopen_under_every_horizon(hk):
     assert b["release"]["period"] == P and b["release"]["as_of"] == "2026-09-30" and len(b["release"]["files"]) == 4
     assert all(len(f["sha256"]) == 64 for f in b["release"]["files"])
     assert b["lender"]["cert"] == "18609" and b["threshold"] == 350000
-    assert b["versions"] == AN.current_versions() and b["data_quality"]["version"].startswith("dq-1.1")
+    assert b["versions"] == AN.current_versions() and b["data_quality"]["version"].startswith("dq-1.2")
     assert b["benchmark"]["industry_list"]["count"] == b["benchmark"]["industries"] > 0
     # the saved figures are exactly the dashboard's figures for the same selection
     live = json.loads(json.dumps(AN.compute(P, sel_of(ABC), 350000, h, provisional=False), default=str))

@@ -153,8 +153,8 @@ HAVE = (ROOT / "source_data" / "20260930").exists() and C.TEMPLATE_PATH.exists()
 def test_generation_places_date_exceptions_and_does_not_refuse(tmp_path):
     import generate_bank_workbook as G
     from openpyxl import load_workbook
-    rows = [_row("2020-02-01"), _row("2026-09-30"), _row("2026-10-01"), _row("2028-06-18", LoanStatus="P I F",
-                                                                             PaidInFullDate="2005-11-30"),
+    # a 2028 disbursement without an earlier payoff (one paid before its disbursement is excluded: F-006)
+    rows = [_row("2020-02-01"), _row("2026-09-30"), _row("2026-10-01"), _row("2028-06-18"),
             _row("2021-03-01", LoanStatus="CHGOFF", ChargeOffDate="2026-10-22", GrossChargeOffAmount="5000")]
     folder = _release(tmp_path, AS_OF, rows)
     d, _ = GB.S.lender_directory(folder, progress=lambda *_: None)
@@ -195,5 +195,5 @@ def test_future_reporting_year_is_a_governed_stop(tmp_path):
 def test_version_identifiers_are_separate_and_not_auto_verified():
     from webapp import intel_adapter as IA
     assert C.FINANCIAL_METHODOLOGY.startswith("fm-1.2") and C.VALIDATION_METHODOLOGY.startswith("val-2.2")
-    assert C.WORKBOOK_LAYOUT.startswith("layout-4") and GB.DQ.DQ_VERSION.startswith("dq-1.1")
+    assert C.WORKBOOK_LAYOUT.startswith("layout-4") and GB.DQ.DQ_VERSION.startswith("dq-1.2")
     assert GB.GENERATOR_VERSION.startswith("stage1-1.8") and "stage1-1.8" not in IA.VERIFIED_VERSIONS

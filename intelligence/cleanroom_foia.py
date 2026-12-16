@@ -9,6 +9,7 @@ the methodology disclosures), not copied from code:
   population   rows of the release whose BankName and BankState equal the analysis's lender, whose LocationID is
                one of the analysis's selected location ids, and whose FDIC certificate matches (when one is given)
   eligible     LoanStatus present and not CANCLD, and FirstDisbursementDate present
+               and no PaidInFullDate / ChargeOffDate earlier than it (client decision 15 December 2026, F-006)
   FY2000+      ApprovalFiscalYear >= 2000           vintage = year of FirstDisbursementDate
   size split   GrossApproval rounded half-to-even to whole dollars > threshold = above; the rest = at or below
   defaulted    LoanStatus CHGOFF or CLSLN           active = CURR, PURCH(NOT C/O), PSTDUE, DEFERD, DELINQ, LIQUID,
@@ -40,7 +41,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 
 from . import validation as VAL
 
-METHODOLOGY_VERSION = "cleanroom-foia-1.0"
+METHODOLOGY_VERSION = "cleanroom-foia-1.1"   # 1.1: F-006 date order
 SYSTEM = "foia-saved-analysis"
 DEFAULTED = {"CHGOFF", "CLSLN"}
 ACTIVE = {"CURR", "PURCH(NOT C/O)", "PSTDUE", "DEFERD", "DELINQ", "LIQUID", "EXEMPT"}
@@ -48,7 +49,24 @@ KEEP = ("BankName", "BankState", "BankFDICNumber", "LocationID", "GrossApproval"
         "ApprovalFiscalYear", "FirstDisbursementDate", "LoanStatus", "GrossChargeOffAmount", "AsOfDate",
         # Phase 1 activity validation (read only; the measures above do not use them)
         "ChargeOffDate", "ProjectState", "BorrState", "NaicsDescription", "ProcessingMethod", "BusinessAge",
-        "FixedOrVariableInterestInd")
+        "FixedOrVariableInterestInd", "PaidInFullDate")
+DATE_ORDER = "paid in full or charged off before FirstDisbursementDate"   # F-006 (client decision 15 December 2026)
+
+
+def _event_before_disbursement(fd, pif, co):
+    """F-006: a payoff or charge-off dated before the first disbursement (an unreadable date never triggers it)."""
+    try:
+        f = _date(fd)
+    except (ValueError, IndexError):
+        return False
+    for t in (pif, co):
+        if t and t.strip():
+            try:
+                if _date(t) < f:
+                    return True
+            except (ValueError, IndexError):
+                pass
+    return False
 TOTAL_METRICS = ("loans", "orig", "guar", "unguar", "avg", "active", "active_orig", "age", "chgoff", "chgoff_orig",
                  "chgoff_amt", "pif_orig", "purch_orig", "cum_def", "severity", "cum_loss", "pif_pct", "purch_pct")
 VINTAGE_METRICS = ("loans", "orig", "chgoff", "cum_def", "cum_loss")
@@ -123,6 +141,8 @@ def read_release(folder, lenders):
                     why = "LoanStatus = CANCLD" if st == "CANCLD" else "blank LoanStatus"
                 elif not fd:
                     why = "blank FirstDisbursementDate"
+                elif _event_before_disbursement(fd, r[ix["PaidInFullDate"]], r[ix["ChargeOffDate"]]):
+                    why = DATE_ORDER
                 else:
                     o["rows"].append({k: r[ix[k]] for k in KEEP})
                     continue

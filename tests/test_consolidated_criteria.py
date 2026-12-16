@@ -74,7 +74,9 @@ def test_benchmark_groups_reproduce_the_release_benchmark_exactly():
         gaps = lambda d: {k: v for k, v in d["counts"].items() if k.startswith("definition gap")}   # noqa: E731
         if kind == "full":                      # the release benchmark counts its gaps over the whole population
             assert gaps(mine) == gaps(ref)
-    assert len(POP.select_criteria(T, AN.horizon(P9), floor=True)[0]) == 1_414_698   # the benchmark population
+    # the benchmark population; F-006 (15 December 2026) excludes 637 loans paid or charged off before their first
+    # disbursement (independent csv count: 1,414,698 -> 1,414,061)
+    assert len(POP.select_criteria(T, AN.horizon(P9), floor=True)[0]) == 1_414_061
 
 
 @needs_release

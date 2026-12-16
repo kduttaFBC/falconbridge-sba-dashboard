@@ -139,6 +139,12 @@ D1_CELLS = {"DL2": "=IFERROR(BY2/AK2,0)", "DM2": "=IFERROR(BZ2/AL2,0)", "MV2": '
 D1_IDS = {"DO2": "D-1c", "DP2": "D-1c", "FA2": "D-1d"}
 GI_ADDED |= {"Analysis horizon", "Analysis horizon: kind", "Analysis horizon: approval window",   # Step 6: named,
              "Analysis horizon: performance observed through (AsOfDate)", "Analysis horizon methodology"}   # no filter
+# F-006 (15 December 2026): the lender's records excluded because paid in full / charged off before disbursement
+GI_ADDED |= {"Excluded: paid in full or charged off before FirstDisbursementDate"}
+# the validated deliverables' lenders, for the F-006 attribution of their benchmark cells (tests/f006_baseline.py)
+GI_F006 = "Benchmark: population (loans / original GrossApproval)"     # F-006: changes, checked below
+F006_BANKS = {"FinWise_Bank_UT_20260630.xlsx": ("FinWise Bank", "UT", "35323"),
+              "US_Metro_Bank_CA_20260630.xlsx": ("US Metro Bank", "CA", "")}
 GI_ADDED |= {"Template corrections (FalconBridge template file unchanged)", f"Year-alignment check: {CHGOFFS}"} | {
     f"Template correction {D1_IDS.get(c, 'D-1')}: {CHGOFFS}!{c}" for c in D1_CELLS}
 
@@ -205,9 +211,22 @@ def assert_equivalent(generated, validated):
     assert sorted(g) == sorted(set(v) | {sp["Threshold_Analysis"], sp["Data_Quality_Exceptions"]})
     differing = [n for n in v if g[n] != v[n]]
     allowed = PACKAGE_PARTS | {sp["Generation_Info"], sp["Benchmark_Notes"]} | {sp[n] for n in STEP3_SHEETS} | {
-        sp[n] for n in sp if n.startswith("Combined_Vintage")}
+        sp[n] for n in sp if n.startswith("Combined_Vintage")} | {
+        sp[n] for n in sp if n.startswith("Combined_Sector")}            # F-006: attributed below, cell by cell
     assert set(differing) <= allowed, sorted(set(differing) - allowed)
-    bad = step3_violations(generated, validated)
+    # F-006 (15 December 2026): every changed benchmark cell (Combined_Sector*, Combined_Vintage*, the benchmark
+    # population totals) equals the contribution of the loans paid in full / charged off before their disbursement,
+    # computed independently from the raw FOIA files; only then are those checker findings accepted
+    import f006_baseline as F6
+    from datetime import date as _date
+    import date_controls as DC
+    foia, as_of = ROOT / "source_data" / "20260630", _date(2026, 6, 30)
+    attr = F6.unexplained_benchmark_changes(generated, validated, foia, F6.bank_industries(foia, *F006_BANKS[
+        Path(validated).name]), as_of, DC.LABEL)
+    assert not attr, attr[:10]
+    bad = [b for b in step3_violations(generated, validated) if not F6.attributed_violation(b)]
+    # the Validation reconciliation totals and Benchmark_Notes lines derived from those attributed cells
+    bad = F6.unexplained_derived_cells(generated, bad, foia, as_of)
     assert not bad, bad[:10]
     sg, sv = _style_lists(g["xl/styles.xml"]), _style_lists(v["xl/styles.xml"])
     for tag in sv:                                   # existing style ids keep their meaning: old lists are prefixes
@@ -217,8 +236,13 @@ def assert_equivalent(generated, validated):
     assert {k for k, _ in gi_g} - {k for k, _ in gi_v} == GI_ADDED
     dv = dict(gi_v)
     assert [k for k, x in gi_g if k in dv and dv[k] != x] and all(
-        k in GI_CHANGED for k, x in gi_g if k in dv and dv[k] != x)
+        k in GI_CHANGED | {GI_F006} for k, x in gi_g if k in dv and dv[k] != x)
     assert dict(gi_g)["Selection entered by analyst"].startswith("web application (local):")
+    # F-006: the benchmark population line quotes the attributed totals (PerformanceSummary X5 / Y5)
+    from openpyxl import load_workbook as _lw
+    ps = _lw(generated, read_only=True)["PerformanceSummary"]
+    pop = str(dict(gi_g)[GI_F006])
+    assert f"{ps['X5'].value:,}" in pop and f"{ps['Y5'].value:,}" in pop, pop
     from openpyxl import load_workbook
     names = load_workbook(generated, read_only=True).sheetnames
     assert names == load_workbook(validated, read_only=True).sheetnames + ["Threshold_Analysis", "Data_Quality_Exceptions"]
@@ -527,7 +551,7 @@ def test_seasoning_young_portfolio_us_metro():
     assert recent["bank_share"] > recent["sba_share"] and early["bank_share"] < early["sba_share"]
     assert abs(recent["bank_share"] - 0.5440) < 5e-5 and abs(recent["sba_share"] - 0.2663) < 5e-5
     # FalconBridge's benchmark is preserved: the headline rates are the validated PerformanceSummary values
-    assert abs(p["benchmark"]["total"]["total"]["cum_def"] - 0.06594063705848315) < 1e-15
+    assert abs(p["benchmark"]["total"]["total"]["cum_def"] - 0.06594452129141991) < 1e-15   # F-006 (independent)
     assert abs(p["bank"]["full"]["total"]["total"]["cum_def"] - 0.016022053381372893) < 1e-15
     lines = {l["label"]: l["text"] for l in p["insights"]["groups"]["total"]["lines"]}
     assert ("54.40% of the bank's original gross amount was disbursed in 2022-2026 (2026 through June 30), against "

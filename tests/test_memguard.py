@@ -50,7 +50,7 @@ def test_unsafe_request_is_refused_before_any_job_with_the_reason(guard_on, monk
     submitted = []
     monkeypatch.setattr(A.jobs, "submit", lambda owner, params: submitted.append(params) or {"id": "0" * 32})
     r = client.post("/jobs", data={"token": A.FORM_TOKEN, "period": P, "threshold": "350000", **WF})
-    assert r.status_code == 409 and "Not generated" in r.text and "117,468 loans" in r.text
+    assert r.status_code == 409 and "Not generated" in r.text and "117,455 loans" in r.text
     assert "dashboard, saved analyses and Compare Lenders are not affected" in r.text and not submitted
 
 
@@ -76,7 +76,7 @@ def test_job_start_refuses_before_the_worker_process_exists(guard_on, monkeypatc
                                       "horizon": {"kind": "full"}}}
     with pytest.raises(SystemExit) as e:
         A.runner(job, tmp_path, lambda m: None)
-    assert "Not generated" in str(e.value) and "117,468 loans" in str(e.value)
+    assert "Not generated" in str(e.value) and "117,455 loans" in str(e.value)
     monkeypatch.setattr(A, "generation_ready", lambda period: False)
     with pytest.raises(SystemExit) as e:
         A.runner(job, tmp_path, lambda m: None)

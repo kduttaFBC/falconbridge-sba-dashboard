@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import newest_first                    # noqa: E402 - tests/newest_first.py (approved year order)
+import f006_baseline                   # noqa: E402 - tests/f006_baseline.py (F-006 equivalent populations)
 
 from webapp import analysis as AN
 from webapp import generator_bridge as GB
@@ -105,9 +106,10 @@ def old_tree(tmp_path_factory):
     raw = subprocess.run(["git", "-C", str(ROOT), "archive", BASE_COMMIT], capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(raw)) as t:
         t.extractall(d, filter="data")
-    for link in ("source_data", "reference", "protected_config", "output"):
-        if (ROOT / link).exists():
-            (d / link).symlink_to((ROOT / link).resolve() if link != "output" else ROOT / link)
+    # F-006 (15 December 2026): the older code runs on an isolated copy of the release(s) without the loans paid in
+    # full or charged off before their first disbursement (tests/f006_baseline.py; the FOIA files are not modified)
+    removed = f006_baseline.link_tree(d, ROOT, [P])
+    assert all(n == 641 for n in removed.values()), removed
     newest_first.apply_tree(d)          # + the approved newest-first year presentation only (tests/newest_first.py)
     return d
 
@@ -149,31 +151,77 @@ def _synthetic_release(folder):
 
 
 def test_benchmark_cache_files_byte_identical_to_6e99148(old_tree, tmp_path, monkeypatch):
+    """The benchmark caches of the candidate equal those of 6e99148 for an equivalent loan population: 6e99148 reads a
+    copy of the synthetic release without its F-006 loans (paid in full / charged off before disbursement), the
+    candidate reads the release itself. The cache CONTENTS are compared (decoded); the documented differences are the
+    cache version (F-006 re-versioning), the file signature, the records read and the F-006 exclusion count."""
     rel = tmp_path / "rel" / "20991231"
     _synthetic_release(rel)
+    relf = tmp_path / "relf" / "20991231"
+    n_ex = f006_baseline._filter_release(rel, relf)
+    assert n_ex > 0                                         # the synthetic release holds such loans
     old_cache, new_cache = tmp_path / "old_cache", tmp_path / "new_cache"
-    _run_old(old_tree, f"""
+    dump = """
+from array import array
+def plain(v):
+    return v.tolist() if isinstance(v, array) else v
+"""
+    old = _run_old(old_tree, f"""
 import sys, json; sys.path.insert(0, "bank_workbook_generator")
 import config as C; from pathlib import Path
 C.CACHE_DIR = Path({str(old_cache)!r})
 import benchmark as B
-B.aggregate({str(rel)!r}, progress=lambda *_: None)
-B.aggregate({str(rel)!r}, progress=lambda *_: None, threshold=500000)
-print(json.dumps(sorted(p.name for p in C.CACHE_DIR.iterdir())))""")
+{dump}
+B.aggregate({str(relf)!r}, progress=lambda *_: None)
+B.aggregate({str(relf)!r}, progress=lambda *_: None, threshold=500000)
+pop = B.population({str(relf)!r}, progress=lambda *_: None)
+print(json.dumps({{"files": sorted(p.name for p in C.CACHE_DIR.iterdir()),
+                  "agg": json.loads((C.CACHE_DIR / "benchmark_20991231.json").read_text()),
+                  "pop": {{k: plain(v) for k, v in pop.items() if k != "signature"}}}}))""")
     monkeypatch.setattr(C, "CACHE_DIR", new_cache)
     monkeypatch.setattr(B, "_POPULATIONS", {})
     monkeypatch.setattr(B, "_TERMBANDS", {})
     B.aggregate(str(rel), progress=lambda *_: None)
     d500 = B.aggregate(str(rel), progress=lambda *_: None, threshold=500000)
-    old_files = sorted(p.name for p in old_cache.iterdir())
-    assert old_files == sorted(p.name for p in new_cache.iterdir()) == ["benchmark_20991231.json",
-                                                                        "benchmark_population_20991231.bin"]
-    for n in old_files:
-        assert (old_cache / n).read_bytes() == (new_cache / n).read_bytes(), n
+    assert old["files"] == sorted(p.name for p in new_cache.iterdir()) == ["benchmark_20991231.json",
+                                                                           "benchmark_population_20991231.bin"]
+    excl = "excluded: " + GB.S.DATE_ORDER_REASON
+    gone = [r for r in _rows(rel) if f006_baseline.excluded_by_f006(r)]
+    early = sum(1 for r in gone if not r["ApprovalFiscalYear"] or float(r["ApprovalFiscalYear"]) < 2000)
+    n_bench = len(gone) - early                 # benchmark.population tests the FY2000 start first
+    fy_key = "excluded: ApprovalFiscalYear before benchmark start"
+
+    def same_counts(new, old_):
+        for k in set(new) | set(old_):
+            if k == "records":
+                assert new[k] - old_[k] == n_ex, k
+            elif k == fy_key:
+                assert new[k] - old_.get(k, 0) == early, k
+            elif k == excl:
+                assert new[k] == n_bench and k not in old_
+            else:
+                assert new.get(k) == old_.get(k), k
+    agg_new = json.loads((new_cache / "benchmark_20991231.json").read_text())
+    agg_old = old["agg"]
+    assert (agg_old["version"], agg_new["version"]) == (2, 3)                       # F-006 re-versioning
+    for k in set(agg_new) | set(agg_old):
+        if k in ("version", "signature"):
+            continue
+        if k == "counts":
+            same_counts(agg_new[k], agg_old[k])
+        else:
+            assert agg_new.get(k) == agg_old.get(k), k
+    pop_new = B.population(str(rel), progress=lambda *_: None)
+    for k, v in old["pop"].items():
+        got = pop_new[k].tolist() if hasattr(pop_new[k], "tolist") else pop_new[k]
+        if k == "counts":
+            same_counts(got, v)
+        else:
+            assert json.loads(json.dumps(got)) == v, k
     # classifier = the cached CRE bit on every loan
     pop = B.population(str(rel), progress=lambda *_: None)
     included = [r for r in _rows(rel) if r["ApprovalFiscalYear"] and float(r["ApprovalFiscalYear"]) >= 2000
-                and r["LoanStatus"] != "CANCLD" and r["FirstDisbursementDate"]]
+                and r["LoanStatus"] != "CANCLD" and r["FirstDisbursementDate"] and not f006_baseline.excluded_by_f006(r)]
     assert len(included) == len(pop["flags"]) > 20
     assert [bool(f & 1) for f in pop["flags"]] == [B.is_cre(r["TermInMonths"]) for r in included]
     # flag on, 120: exactly aggregate(), no new file; 180: a NEW term-band file only, existing files untouched
@@ -273,12 +321,17 @@ def _views(client, A):
 def test_kill_switch_identical_to_6e99148(old_views, monkeypatch):
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", False)
     sel = GB.resolve(P, *US_METRO)
-    assert _j(AN.compute(P, sel, 350000)) == old_views["payload_full"]
-    assert _j(AN.compute(P, sel, 500000, AN.horizon(P, "10y"))) == old_views["payload_10y"]
+    # equivalent loan populations (6e99148 on the release without the F-006 loans); intentional F-006 differences
+    # are asserted exactly by tests/f006_baseline.py
+    F6 = f006_baseline
+    F6.same_payload(_j(AN.compute(P, sel, 350000)), old_views["payload_full"])
+    F6.same_payload(_j(AN.compute(P, sel, 500000, AN.horizon(P, "10y"))), old_views["payload_10y"])
     A, client = _client()
     new = _views(client, A)
-    for k in ("dashboard", "dashboard_10y", "compare", "audit_benchmark", "audit_headline"):
-        assert new[k] == old_views[k], k
+    for k in ("dashboard", "dashboard_10y", "compare"):
+        assert F6.norm_page(new[k]) == F6.norm_page(old_views[k]), k
+    for k in ("audit_benchmark", "audit_headline"):
+        F6.same_book(new[k], old_views[k])
     assert "Bank: not split by loan term" in new["dashboard"] and "provisional_cre" not in new["dashboard"]
 
 
@@ -291,10 +344,10 @@ def test_approved_saved_and_audit_keep_confirmed_figures(old_views, monkeypatch,
     A, client = _client()
     sel = GB.resolve(P, *US_METRO)
     assert "provisional_cre" in AN.compute(P, sel, 350000)
-    assert _j(AN.compute(P, sel, 350000, provisional=False)) == old_views["payload_full"]
+    f006_baseline.same_payload(_j(AN.compute(P, sel, 350000, provisional=False)), old_views["payload_full"])
     new = _views(client, A)
-    assert new["audit_benchmark"] == old_views["audit_benchmark"]          # audit downloads unchanged
-    assert new["audit_headline"] == old_views["audit_headline"]
+    f006_baseline.same_book(new["audit_benchmark"], old_views["audit_benchmark"])    # audit downloads unchanged
+    f006_baseline.same_book(new["audit_headline"], old_views["audit_headline"])
     assert new["dashboard"] != old_views["dashboard"]
     want = "Methodology confirmed by FalconBridge, 8 December 2026: CRE = loan term over 120 months" if months == 120 \
         else "Provisional — exploratory settings"
@@ -305,7 +358,7 @@ def test_approved_saved_and_audit_keep_confirmed_figures(old_views, monkeypatch,
     assert r.status_code == 303, r.text[:300]
     from webapp import saved as SV
     rec = SV.load(r.headers["location"].rsplit("/", 1)[1])
-    assert _j(rec["payload"]) == old_views["payload_full"]
+    f006_baseline.same_payload(_j(rec["payload"]), old_views["payload_full"])
     assert "provisional_cre" not in json.dumps(rec)
     with pytest.raises(ValueError):
         AN.saved_payload(AN.compute(P, sel, 350000))

@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import newest_first                    # noqa: E402 - tests/newest_first.py (approved year order)
+import f006_baseline                   # noqa: E402 - tests/f006_baseline.py (F-006 equivalent populations)
 
 from webapp import analysis as AN
 from webapp import generator_bridge as GB
@@ -135,9 +136,10 @@ def old_tree(tmp_path_factory):
     raw = subprocess.run(["git", "-C", str(ROOT), "archive", BASE_COMMIT], capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(raw)) as t:
         t.extractall(d, filter="data")
-    for link in ("source_data", "reference", "protected_config", "output"):
-        if (ROOT / link).exists():
-            (d / link).symlink_to((ROOT / link).resolve() if link != "output" else ROOT / link)
+    # F-006 (15 December 2026): the older code runs on an isolated copy of the release(s) without the loans paid in
+    # full or charged off before their first disbursement (tests/f006_baseline.py; the FOIA files are not modified)
+    removed = f006_baseline.link_tree(d, ROOT, [P6, P9])
+    assert all(n == 641 for n in removed.values()), removed
     newest_first.apply_tree(d)          # + the approved newest-first year presentation only (tests/newest_first.py)
     return d
 
@@ -225,13 +227,14 @@ def test_kill_switch_identical_to_6e99148(old_views, old_tree, monkeypatch):
     monkeypatch.setattr(settings, "APPROVED_METHODOLOGY", False)
     for key, P, lender in CASES:
         sel = GB.resolve(P, *lender, None)
-        assert _j(AN.compute(P, sel, 350000)) == old_views[key + "_payload_full"], key
-        assert _j(AN.compute(P, sel, 500000, AN.horizon(P, "10y"))) == old_views[key + "_payload_10y"], key
+        # equivalent loan populations (F-006): intentional differences asserted exactly by tests/f006_baseline.py
+        f006_baseline.same_payload(_j(AN.compute(P, sel, 350000)), old_views[key + "_payload_full"])
+        f006_baseline.same_payload(_j(AN.compute(P, sel, 500000, AN.horizon(P, "10y"))), old_views[key + "_payload_10y"])
     A, client = _client()
     new = _views(client, A)
     assert set(new) <= set(old_views)
     for k in new:
-        assert new[k] == old_views[k], k
+        f006_baseline.same_view(k, new[k], old_views[k])
     assert "provisional_naics" not in new["ubb_dashboard"] and "nx-note" not in new["ubb_dashboard"]
     # static assets (activity.js, CSS) are untouched
     for f in sorted((ROOT / "webapp" / "static").rglob("*")):
@@ -356,7 +359,7 @@ def test_switch_on_classified_plus_excluded_equals_portfolio(payloads, key, cfg)
 @needs_release
 def test_known_counts(payloads):
     """Step-1 counts: N/A loans of the three acceptance lenders (eligible, full history)."""
-    want = {"ubb": (76, 18_510_800.0, 2252), "hope": (1029, 259_938_153.0, 37288), "um": (0, 0.0, 937)}
+    want = {"ubb": (76, 18_510_800.0, 2252), "hope": (1029, 259_938_153.0, 37287), "um": (0, 0.0, 937)}
     for key, (n, amt, total) in want.items():
         _, d = _build(payloads[(key, "full")])
         rec = d["provisional_naics"]["views"]["industries_tab"]["reconcile"]
@@ -389,7 +392,7 @@ def test_approved_dashboard_saved_and_audit(old_views, monkeypatch):
     new = _views(client, A)
     for k in new:                                     # audit downloads, loan drill-downs and Compare Lenders unchanged
         if "_dashboard" not in k and k != "compare":   # Compare shows the approved CRE rows and loan age
-            assert new[k] == old_views[k], k
+            f006_baseline.same_view(k, new[k], old_views[k])
     for k in ("ubb_dashboard", "ubb_dashboard_activity", "ubb_dashboard_10y"):
         t = new[k]
         assert t != old_views[k] and "Methodology confirmed by FalconBridge, 8 December 2026" in t
@@ -406,7 +409,7 @@ def test_approved_dashboard_saved_and_audit(old_views, monkeypatch):
     assert r.status_code == 303, r.text[:300]
     from webapp import saved as SV
     rec = SV.load(r.headers["location"].rsplit("/", 1)[1])
-    assert _j(rec["payload"]) == old_views["ubb_payload_full"]
+    f006_baseline.same_payload(_j(rec["payload"]), old_views["ubb_payload_full"])
     assert "provisional_naics" not in json.dumps(rec)
     opened = client.get(r.headers["location"])                       # reopened: the confirmed figures, no variant
     assert opened.status_code == 200 and "nx-note" not in opened.text and "provisional_naics" not in opened.text

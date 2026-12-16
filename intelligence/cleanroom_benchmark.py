@@ -7,6 +7,8 @@ Orig_v2 method as documented in acceptance/benchmark/BENCHMARK_METHODOLOGY.md; P
 reports/FalconBridge_Benchmark_Intelligence_Proposal_2026-11-09.md), not copied from code:
 
   SBA population   ApprovalFiscalYear >= 2000, LoanStatus not CANCLD, FirstDisbursementDate present
+  date order       (client decision 15 December 2026, F-006) a loan whose PaidInFullDate or ChargeOffDate is earlier
+                   than its FirstDisbursementDate is excluded from every population, lender and SBA alike
   SBA defaulted    ChargeOffDate present; amounts GrossApproval rounded half-to-even to whole dollars
   industry         NaicsDescription as published ("N/A" when blank); matched case-insensitively
   lender rows      BankName and BankState equal, LocationID one of the selected ids, FDIC certificate equal (if given);
@@ -35,12 +37,32 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from . import validation as VAL
 from .evidence import EvidenceError, sha256_of
 
-METHODOLOGY_VERSION = "cleanroom-benchmark-1.0"
+METHODOLOGY_VERSION = "cleanroom-benchmark-1.1"   # 1.1: F-006 date order
 SYSTEM = "foia-benchmark-intel"
 DEFAULTED = {"CHGOFF", "CLSLN"}
 SPARSE, COVERAGE_MIN = 30, 0.95
 COLS = ("BankName", "BankState", "BankFDICNumber", "LocationID", "GrossApproval", "ApprovalFiscalYear",
-        "FirstDisbursementDate", "LoanStatus", "ChargeOffDate", "NaicsDescription", "AsOfDate")
+        "FirstDisbursementDate", "LoanStatus", "ChargeOffDate", "NaicsDescription", "AsOfDate", "PaidInFullDate")
+
+
+def _day(t):
+    t = (t or "").strip()
+    if not t:
+        return None
+    try:
+        if "/" in t:
+            m, d, y = t.split("/")
+            return (int(y), int(m), int(d))
+        y, m, d = t[:10].split("-")
+        return (int(y), int(m), int(d))
+    except ValueError:
+        return None
+
+
+def _event_before_disbursement(fd, pif, co):
+    """F-006: a payoff or charge-off dated before the first disbursement (an unreadable date never triggers it)."""
+    f = _day(fd)
+    return f is not None and any(e is not None and e < f for e in (_day(pif), _day(co)))
 
 
 def _whole(t):
@@ -79,6 +101,8 @@ def read(folder, name, state, cert, locations):
         for r in rd:
             st, fd = r[ix["LoanStatus"]].strip(), r[ix["FirstDisbursementDate"]].strip()
             as_of = as_of or r[ix["AsOfDate"]].strip()[:10]
+            if fd and _event_before_disbursement(fd, r[ix["PaidInFullDate"]], r[ix["ChargeOffDate"]]):
+                continue                                              # F-006: excluded, lender and SBA alike
             ind = r[ix["NaicsDescription"]] or "N/A"
             if r[ix["BankName"]] == name and r[ix["BankState"]] == state and _id(r[ix["LocationID"]]) in locs and \
                     (not cert or _id(r[ix["BankFDICNumber"]]) == cert) and st and st != "CANCLD" and fd:

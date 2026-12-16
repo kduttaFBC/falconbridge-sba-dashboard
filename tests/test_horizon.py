@@ -126,7 +126,7 @@ def test_dashboard_horizon_end_to_end_and_full_history_identity():
     h20 = AN.horizon(P, "20y")
     p20 = AN.compute(P, sel, 350000, h20)
     assert p20["bank"]["full"]["total"]["total"]["loans"] == 18858                   # assessment section 4
-    assert p20["identity"]["eligible"] == 37288 and p20["identity"]["in_horizon"] == 18858
+    assert p20["identity"]["eligible"] == 37287 and p20["identity"]["in_horizon"] == 18858     # F-006: BoH -1
     assert p20["criteria"]["horizon"]["start"] == "2006-10-01" and p20["criteria"]["as_of"] == "2026-09-30"
     pf = AN.compute(P, sel, 350000, AN.horizon(P, "fy2000"))
     assert pf["bank"]["full"]["total"]["total"] == full["bank"]["fy2000"]["total"]["total"]   # D5: same bank cohort

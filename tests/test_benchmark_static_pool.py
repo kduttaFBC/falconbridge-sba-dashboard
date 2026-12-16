@@ -40,6 +40,10 @@ LOANS = [
     loan("2024-04-04", 0, co="2025-01-01", amt=0, status="CHGOFF", ind="Y"),      # zero amounts still counted
 ]
 EXCLUDED = [loan("2021-05-05", 900, status="CANCLD"), loan("", 800, status="COMMIT"), loan("2020-01-01", 5, status="")]
+# F-006 (client decision 15 December 2026): a payoff or charge-off dated before the first disbursement excludes the loan
+# from every population; two of LOANS are such loans (2005-03-03 paid 2004-12-31; 2027-01-15 paid 2026-03-01)
+KEPT = [r for r in LOANS if not GB.S.event_before_disbursement(r["FirstDisbursementDate"], r["PaidInFullDate"],
+                                                                r["ChargeOffDate"])]
 
 
 def write_release(folder, loans):
@@ -100,15 +104,17 @@ def release(tmp_path, monkeypatch):
 
 def test_streamed_grid_equals_static_pool_all_and_subset(release):
     g = BSP.release_grid(release, progress=lambda *_: None)
-    assert g.meta["excluded"] == {"LoanStatus = CANCLD": 1, "blank FirstDisbursementDate": 1, "blank LoanStatus": 1}
+    assert g.meta["excluded"] == {"LoanStatus = CANCLD": 1, "blank FirstDisbursementDate": 1, "blank LoanStatus": 1,
+                                  GB.S.DATE_ORDER_REASON: 2}
+    assert len(LOANS) - len(KEPT) == 2
     assert g.names == ["N/A", "X", "Y", "Z"] and g.meta["inexact_amounts"] == 0 and g.as_of == AS_OF
     labels = ["X", "Y", "Z", "N/A"]
-    vl = loans_by_vintage(LOANS)
-    n = same_as_static_pool(BSP.benchmark_triangle(g, None), SP.compute(LOANS, labels, AS_OF, vl))
+    vl = loans_by_vintage(KEPT)
+    n = same_as_static_pool(BSP.benchmark_triangle(g, None), SP.compute(KEPT, labels, AS_OF, vl))
     assert n > 1000
     for subset in (["Y"], ["X", "Z"], ["N/A"], ["Y", "missing"]):
-        rows = [r for r in LOANS if r["NaicsDescription"] in subset]
-        want = SP.compute(LOANS, subset, AS_OF, loans_by_vintage(rows))
+        rows = [r for r in KEPT if r["NaicsDescription"] in subset]
+        want = SP.compute(KEPT, subset, AS_OF, loans_by_vintage(rows))
         got = BSP.benchmark_triangle(g, subset)
         same_as_static_pool(got, want)
         assert got["excluded_loans"] == want["excluded_loans"]
@@ -116,8 +122,8 @@ def test_streamed_grid_equals_static_pool_all_and_subset(release):
     # hand checks: the Date exceptions row and column, the 1990 vintage in no row, cents kept exactly
     full = BSP.benchmark_triangle(g)
     dx = full["date_exceptions"]
-    assert dx["orig_mm"] == pytest.approx(0.81) and dx["co_after_as_of_mm"] == pytest.approx(0.001)
-    assert dx["pif_mm"][2026 - 1991] == pytest.approx(0.05) and dx["orig_n"] == 3
+    assert dx["orig_mm"] == pytest.approx(0.76) and dx["co_after_as_of_mm"] == pytest.approx(0.001)   # 2027 loan excluded
+    assert dx["pif_mm"][2026 - 1991] == pytest.approx(0.0) and dx["orig_n"] == 2
     v = {x["year"]: x for x in full["vintages"]}
     assert 1990 not in v and v[2019]["co_after_as_of_mm"] == pytest.approx(0.007) and v[2019]["co_mm"] == [0.0] * 36
     assert v[2020]["orig_mm"] * 1e6 == pytest.approx(300000.5, abs=1e-6)
@@ -126,12 +132,12 @@ def test_streamed_grid_equals_static_pool_all_and_subset(release):
     # a vintage with no original amount is omitted (static_pool's rule); its zero-amount charge-off is still counted
     assert 2024 not in v and BSP.totals(g)["co"][(2024 - 1991) * 36 + 2025 - 1991] == [0, 1, 0]
     assert v[2010]["loans"] == 0 and v[2010]["orig_n"] == 1
-    assert v[2005]["pif_n"][2004 - 1991] == 1                     # payoff before disbursement: kept in its year
+    assert 2005 not in v                                          # payoff before disbursement: excluded (F-006)
 
 
 def test_lender_rows_path_equals_streamed_path(release):
     g = BSP.release_grid(release, progress=lambda *_: None)
-    r = BSP.grid_from_rows(LOANS, AS_OF)
+    r = BSP.grid_from_rows(KEPT, AS_OF)
     assert r.names == g.names and r.arrays == g.arrays
     for subset in (None, ["X"], ["Y", "Z"]):
         assert BSP.benchmark_triangle(r, subset) == BSP.benchmark_triangle(g, subset)
@@ -139,7 +145,7 @@ def test_lender_rows_path_equals_streamed_path(release):
 
 def test_additivity_sum_of_industries_equals_unkeyed_grid(release):
     g = BSP.release_grid(release, progress=lambda *_: None)
-    one = BSP.grid_from_rows(LOANS, AS_OF, key=lambda r: "")
+    one = BSP.grid_from_rows(KEPT, AS_OF, key=lambda r: "")
     assert one.names == [""]
     a, b = BSP.totals(g), BSP.totals(one)
     assert a["vec"] == b["vec"] and a["pif"] == b["pif"] and a["co"] == b["co"]
@@ -153,7 +159,7 @@ def test_additivity_sum_of_industries_equals_unkeyed_grid(release):
 def test_streaming_select_reproduces_a_subpopulation(release):
     sel = lambda row, ix: row[ix["NaicsDescription"]] in ("Y", "Z")               # noqa: E731
     (sub,) = BSP.stream(release, [(sel, None)], progress=lambda *_: None)
-    rows = [r for r in LOANS if r["NaicsDescription"] in ("Y", "Z")]
+    rows = [r for r in KEPT if r["NaicsDescription"] in ("Y", "Z")]
     same_as_static_pool(BSP.benchmark_triangle(sub, ["Y", "Z"]),
                         SP.compute(rows, ["Y", "Z"], AS_OF, loans_by_vintage(rows)))
 

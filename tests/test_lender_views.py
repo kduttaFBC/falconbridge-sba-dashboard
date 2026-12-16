@@ -344,15 +344,17 @@ def test_evidence_page_follows_the_dashboard_sections_with_financials_first(save
 
 
 def test_evidence_tables_show_the_dashboard_figures(saved):
-    """Figures in the dashboard's own formats (values seen on the November 4, 2026 preview for US Metro)."""
+    """Figures in the dashboard's own formats (values seen on the November 4, 2026 preview for US Metro). F-006 (15
+    December 2026): the SBA benchmark of US Metro's 173 industries loses 379 loans paid in full / charged off before
+    disbursement - 373 Small, 6 Standard, 3 of them Hotels (independent csv count); bank figures unchanged."""
     a = saved["metro"]
     t = text_of(html(f"/analyses/{a['id']}/evidence"))
-    for s in ("# of Loans Orig. 937 905,950 219,702", "Orig. Bal. ($) $1.54B $316.39B $246.70B",
+    for s in ("# of Loans Orig. 937 905,571 219,696", "Orig. Bal. ($) $1.54B $316.37B $246.70B",
               "Average Balance ($) $1.6M $349K $1.1M", "Est. Orig. Bal. of loans Outstanding ($) $1.02B $121.34B $104.35B",
               "% Cum. Defaulted 1.60% 6.59% 5.17% \u22124.99 pp below SBA", "% Loss Severity \u2020 42.77% 66.46% 59.64% "
               "\u221223.68 pp below SBA", "2006 small sample 2 $681K 0 0 0.00% 0.00% 56,917 30.31% 20.52%",
-              "Small (<= $350,000) 686,248 11.65% 134 8.22% \u22123.43 pp below SBA",
-              "Hotels (except Casino Hotels) and Motels 721110 49.33% 267 $757.9M 191 0.25% 0.12% 18,149 3.52% 1.90%",
+              "Small (<= $350,000) 685,875 11.65% 134 8.22% \u22123.43 pp below SBA",
+              "Hotels (except Casino Hotels) and Motels 721110 49.33% 267 $757.9M 191 0.25% 0.12% 18,146 3.52% 1.90%",
               "Car Washes 20 8.74% 6.55% +2.20 pp above SBA 3.00% 3.85%"):
         assert s in t, s
 

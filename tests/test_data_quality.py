@@ -101,8 +101,9 @@ def test_release_counts_and_dashboard_section():
     bh = [e for e in D["evidence"] if "A" in e["categories"]][0]
     assert bh["published"]["FirstDisbursementDate"] == "2028-06-18"        # published value retained
     assert bh["categories"] == ["A", "E"] and bh["source"].startswith("FOIA_7a_FY2000_FY2009")
-    # financial figures are untouched: the 2028 loan is still in the bank's totals
-    assert p["bank"]["full"]["total"]["total"]["loans"] == 37288
+    # F-006 (15 December 2026): the 2028 loan was paid in full (2005) before its disbursement date, so it is excluded
+    # from every analysis (category E); data quality still classifies and discloses it (A and E above)
+    assert p["bank"]["full"]["total"]["total"]["loans"] == 37287
     X = D["comparison"]
     assert X["previous"] == "20260630" and all("resolved" not in k for k in X["categories"]["A"])
 

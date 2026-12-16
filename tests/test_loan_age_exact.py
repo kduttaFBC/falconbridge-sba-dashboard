@@ -178,7 +178,7 @@ def test_dashboard_section_and_options(approved):
     assert tot["loans"] == 2116 and round(tot["ages"][4]["cum_prepay"], 6) == 0.450245        # workbook Total, age 5
     assert x["sba"]["disclosure"]["na"]["loans"] > 0
     y = sec(la_ind="all", la_na="1")
-    assert y["sba"]["total"]["loans"] == 1414698 > x["sba"]["total"]["loans"]   # workbook benchmark
+    assert y["sba"]["total"]["loans"] == 1414061 > x["sba"]["total"]["loans"]   # workbook benchmark (F-006: -637)
     assert y["lender"] == x["lender"]                                  # options change the SBA benchmark only
     assert client.get("/dashboard", params=dict(Q9, la_ind="some")).status_code == 400
     assert client.get("/dashboard/exact-loan-age/section", params=dict(Q9, la_ind="some")).status_code == 400

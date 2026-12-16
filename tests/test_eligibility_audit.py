@@ -37,21 +37,24 @@ def _payload(bank, period=P, h=None):
 
 
 @pytest.mark.parametrize("bank, source, cancld, commit, pif, chg, eligible", [
-    (BOH, 39975, 2522, 100, 32, 33, 37288), (GLACIER, 8310, 680, 15, 9, 0, 7606), (SHOREHAM, 1404, 195, 10, 0, 0, 1199)])
+    (BOH, 39975, 2522, 100, 32, 33, 37287), (GLACIER, 8310, 680, 15, 9, 0, 7606), (SHOREHAM, 1404, 195, 10, 0, 0, 1199)])
 def test_eligibility_waterfall_matches_the_independent_reconciliation(bank, source, cancld, commit, pif, chg, eligible):
     e = _payload(bank)[1]["eligibility"]
     det = {d["category"]: d["loans"] for x in e["exclusions"] for d in x["detail"]}
     assert e["source"]["loans"] == source and e["eligible"]["loans"] == eligible
     assert det.get(EL.REASON_LABELS["LoanStatus = CANCLD"]) == cancld and det.get(EL.COMMIT) == commit
     assert det.get(EL.MISSING_PIF, 0) == pif and det.get(EL.MISSING_CO, 0) == chg
+    # F-006 (15 December 2026): BoH's loan disbursed 2028-06-18 and paid in full 2005-11-30 is excluded
+    assert det.get(EL.REASON_LABELS[GB.S.DATE_ORDER_REASON], 0) == (1 if bank == BOH else 0)
     assert all(e["checks"].values())
 
 
 def test_template_method_and_the_1030_vs_1029_explanation():
     e = _payload(BOH)[1]["eligibility"]
     tm = e["template_method"]
-    assert e["na"]["loans"] == 1029 and e["date_exceptions"]["loans"] == 1
-    assert tm["loans"] == 36258 and e["analysis"]["loans"] - tm["loans"] == 1030
+    # F-006: the one date exception (disbursed 2028, paid 2005) is now excluded, so the gap is the 1029 N/A loans
+    assert e["na"]["loans"] == 1029 and e["date_exceptions"]["loans"] == 0
+    assert tm["loans"] == 36258 and e["analysis"]["loans"] - tm["loans"] == 1029
     assert tm["orig"] == pytest.approx(8586637538.0)
     assert tm["cum_def"] == pytest.approx(0.104305, abs=5e-7) and tm["cum_loss"] == pytest.approx(0.066094, abs=5e-7)
     chg = next(d for x in e["exclusions"] for d in x["detail"] if d["category"] == EL.MISSING_CO)
@@ -119,10 +122,10 @@ def test_audit_download_recalculates_with_every_check_passing(section, tmp_path)
     assert checks and "FAIL" not in checks and checks.count("PASS") > len(checks) // 2
 
 
-@pytest.mark.parametrize("bank, dim, value", [(GRASSHOPPER, "year", "2026"),
-                                              (GRASSHOPPER, "industry", "Residential Remodelers"),
-                                              (BOH, "industry", "Hotels (except Casino Hotels) and Motels")])
-def test_drilldown_applies_the_date_exception_rule(bank, dim, value):
+@pytest.mark.parametrize("bank, dim, value, has_dx", [(GRASSHOPPER, "year", "2026", True),
+                                                      (GRASSHOPPER, "industry", "Residential Remodelers", True),
+                                                      (BOH, "industry", "Hotels (except Casino Hotels) and Motels", False)])
+def test_drilldown_applies_the_date_exception_rule(bank, dim, value, has_dx):
     sel, p = _payload(bank)
     ext, _ = AN.bank_data(P, sel)
     sm, a = AN.status_map(), p["activity"]
@@ -130,7 +133,8 @@ def test_drilldown_applies_the_date_exception_rule(bank, dim, value):
     agg = LA.aggregate(a, dim, value)
     before = LA.loan_rows(LA.select(ext["rows"], sm, dim, value), sm)["totals"]
     after = LA.loan_rows(LA.select(ext["rows"], sm, dim, value, as_of=as_of), sm)["totals"]
-    assert before["loans"] > agg["loans"]                         # the defect: Date exceptions were listed
+    # the defect: Date exceptions were listed. BoH's only one (disbursed 2028, paid 2005) is excluded by F-006
+    assert (before["loans"] > agg["loans"]) is has_dx
     assert after["loans"] == agg["loans"] and all(LA.reconcile(after, agg).values())
 
 

@@ -83,16 +83,18 @@ def test_b0_is_the_frozen_benchmark_unchanged(saved, content, bank):
 
 
 def test_shoreham_golden_values(content):
-    """Pinned from the independent read-only investigation of 2026-11-09 (raw CSVs, csv module only)."""
+    """Pinned from the independent read-only investigation of 2026-11-09 (raw CSVs, csv module only), re-pinned 15
+    December 2026 for F-006 by an independent csv-only recomputation (430 B0 / 637 B1 loans paid before their first
+    disbursement excluded; all paid in full, so the defaulted amounts are unchanged; the bank has none)."""
     c = content["shoreham"]
-    assert abs(c["B0"]["cum_def"] - 0.06823110572457414) < TOL and c["B0"]["loans"] == 1_001_823
-    assert c["B0"]["defaulted_orig"] == 23_239_331_034 and c["B0"]["orig"] == 340_597_309_500
-    assert abs(c["B1"]["cum_def"] - 31_599_993_447 / 459_030_841_579) < TOL and c["B1"]["loans"] == 1_402_629
+    assert abs(c["B0"]["cum_def"] - 23_239_331_034 / 340_576_098_100) < TOL and c["B0"]["loans"] == 1_001_393
+    assert c["B0"]["defaulted_orig"] == 23_239_331_034 and c["B0"]["orig"] == 340_576_098_100
+    assert abs(c["B1"]["cum_def"] - 31_599_993_447 / 458_997_743_979) < TOL and c["B1"]["loans"] == 1_401_992
     assert abs(c["bank_fy2000"]["cum_def"] - 51_794_100 / 1_097_412_800) < TOL and c["bank_fy2000"]["loans"] == 932
     assert c["B0"]["industries"] == 237 and c["population"]["industries_pre_fy2000_only"] == 33
     b2 = c["B2"]
     assert b2["computed"] and len(b2["excluded"]) == 2 and abs(b2["sparse_share"] - (1 - b2["coverage"])) < TOL
-    assert round(b2["cum_def"], 6) == 0.046848          # 4.6839% before excluding the two sparse industries
+    assert round(b2["cum_def"], 6) == 0.046851          # F-006 re-pin (independent csv-only: 0.0468513); 4.6839% before excluding the two sparse industries
 
 
 @pytest.mark.parametrize("bank", ["metro", "finwise", "shoreham"])
@@ -299,7 +301,7 @@ def test_view_renders_labels_status_and_reconciliation(saved, validated, monkeyp
     r = client.get(f"/analyses/{saved['shoreham']['id']}/benchmarks")
     assert r.status_code == 200
     t = r.text
-    for s in ("6.82%", "6.88%", "4.68%", "4.72%", "investigative comparisons", "Investigative",
+    for s in ("6.82%", "6.88%", "4.69%", "4.72%",          # B2 4.68% -> 4.69% (F-006: 0.0468513, clean-room verified) "investigative comparisons", "Investigative",
               "Current benchmark (preliminary)", "Numerator", "Denominator", "Weighting", "Coverage",
               "Independently verified", "identical", "frozen copy matches", "Hotels (except Casino Hotels) and Motels"):
         assert s in t, s
